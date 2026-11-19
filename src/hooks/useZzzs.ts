@@ -13,22 +13,17 @@ export function useZzzsSetting() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    supabase
-      .from('invoice_settings')
-      .select('use_zzzs_sifrant')
-      .maybeSingle()
-      .then(({ data, error: fetchError }) => {
-        if (cancelled) return;
-        if (fetchError) setError(fetchError.message);
-        else setEnabled(Boolean(data?.use_zzzs_sifrant));
-        setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+  // Also re-read after an issuer's ZZZS switch changes (it updates this flag).
+  const reload = useCallback(async () => {
+    const { data, error: fetchError } = await supabase.from('invoice_settings').select('use_zzzs_sifrant').maybeSingle();
+    if (fetchError) setError(fetchError.message);
+    else setEnabled(Boolean(data?.use_zzzs_sifrant));
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   // Writes only this one column: on a first-ever insert the other settings
   // keep their column defaults, on update nothing else is touched.
@@ -45,7 +40,7 @@ export function useZzzsSetting() {
     [practiceId]
   );
 
-  return { enabled, loading, error, setZzzsEnabled };
+  return { enabled, loading, error, setZzzsEnabled, reload };
 }
 
 export interface ZzzsList {

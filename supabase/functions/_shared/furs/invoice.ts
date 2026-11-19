@@ -5,6 +5,7 @@ import { crypto as stdCrypto } from 'jsr:@std/crypto@1';
 import { fursPost } from './client.ts';
 import { decodeFursJws, fursDateTime, rsaSha256Sign, signFursJws } from './jws.ts';
 import type { FursResult } from './premise.ts';
+import type { FursCredentials } from './credentials.ts';
 
 export interface FursVatRow {
   /** Percent, e.g. 22 or 9.5; 0 = exempt (oproščeno). */
@@ -51,11 +52,11 @@ function zoiDateTime(date: Date): string {
 
 /** ZOI (zaščitna oznaka izdajatelja računa): MD5 of the RSA-SHA256 signature
     of tax number + issue time + number + premise + device + total. */
-export async function computeZoi(input: FursInvoiceInput): Promise<string> {
+export async function computeZoi(input: FursInvoiceInput, creds: FursCredentials): Promise<string> {
   const text =
     `${input.taxNumber}${zoiDateTime(input.issuedAt)}${input.sequenceNumber}` +
     `${input.premiseId}${input.deviceId}${amount(input.total).toFixed(2)}`;
-  const signature = await rsaSha256Sign(new TextEncoder().encode(text));
+  const signature = await rsaSha256Sign(new TextEncoder().encode(text), creds);
   const md5 = new Uint8Array(await stdCrypto.subtle.digest('MD5', signature));
   return Array.from(md5, (b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -82,8 +83,8 @@ function taxes(vatRows: FursVatRow[]) {
   return [seller];
 }
 
-export async function fiscalizeInvoice(input: FursInvoiceInput): Promise<FursInvoiceResult> {
-  const zoi = input.zoi ?? (await computeZoi(input));
+export async function fiscalizeInvoice(input: FursInvoiceInput, creds: FursCredentials): Promise<FursInvoiceResult> {
+  const zoi = input.zoi ?? (await computeZoi(input, creds));
   const invoice: Record<string, unknown> = {
     TaxNumber: input.taxNumber,
     IssueDateTime: fursDateTime(input.issuedAt),
@@ -114,7 +115,7 @@ export async function fiscalizeInvoice(input: FursInvoiceInput): Promise<FursInv
   }
   const payload = { InvoiceRequest: { Header: { MessageID: crypto.randomUUID(), DateTime: fursDateTime() }, Invoice: invoice } };
 
-  const { status, json, text } = await fursPost('invoices', { token: await signFursJws(payload) });
+  const { status, json, text } = await fursPost('invoices', { token: await signFursJws(payload, creds) }, creds);
   const token = (json as { token?: string } | null)?.token;
   if (!token) return { ok: false, zoi, errorMessage: `FURS HTTP ${status}: ${text.slice(0, 300)}`, response: json ?? text };
   const response = decodeFursJws(token) as {

@@ -3,15 +3,9 @@ import { AppNavShell } from '../components/ui/AppNavShell';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { usePracticeContext } from '../contexts/PracticeContext';
 import { usePriceList, type Service } from '../hooks/usePriceList';
-import { invoiceSettingsComplete, settingsToIssuer, useInvoiceSettings } from '../hooks/useInvoiceSettings';
-import {
-  INVOICE_STATE_META,
-  invoiceState,
-  newLineKey,
-  useInvoice,
-  type DraftFields,
-  type InvoiceLineDraft,
-} from '../hooks/useInvoices';
+import { invoiceSettingsComplete, settingsToIssuer, useInvoiceSettings, type InvoiceSettings } from '../hooks/useInvoiceSettings';
+import { issuerLabel, useIssuers } from '../hooks/useIssuers';
+import { INVOICE_STATE_META, invoiceState, newLineKey, useInvoice, type DraftFields, type InvoiceLineDraft } from '../hooks/useInvoices';
 import { printHtml } from '../lib/printInvoice';
 import { loadPagedScript } from '../lib/pagedScript';
 import { InvoicePreview, type RenderPreview } from '../components/invoices/InvoicePreview';
@@ -34,6 +28,14 @@ import { effectiveChartLink, workItemKey } from '../lib/chartBilling';
 import { fillTemplateText } from '../../supabase/functions/_shared/email/templates';
 import { TEMPLATE_DEFS, type TemplateKey, type TemplateVars } from '../../supabase/functions/_shared/email/templateDefs';
 import { invoiceHtmlToPdfBase64 } from '../lib/invoicePdf';
+import {
+  formatDateSl,
+  materialLabel,
+  useInvoiceMaterialCandidates,
+  type InvoiceMaterialCandidate,
+  type MaterialUsage,
+} from '../hooks/useMaterials';
+import type { InvoiceMaterial } from '../hooks/useInvoices';
 import type { InvoiceBuyer } from '../../supabase/functions/_shared/invoice/render';
 import { invoiceTotal, invoiceVat, lineTotal, vatBreakdown } from '../../supabase/functions/_shared/invoice/calc';
 import {
@@ -68,7 +70,7 @@ interface InvoiceEditorProps {
   onNavigateCalendar: () => void;
   onNavigateStoritve: () => void;
   onNavigateEmail: () => void;
-  /** Opens Nastavitve on the "Podatki za račune" tab. */
+  /** Opens Nastavitve on the "Izdajatelji" tab. */
   onNavigateInvoiceSettings: () => void;
   /** Opens Nastavitve on the "Moj profil" tab (the user's tax number for FURS). */
   onNavigateProfileSettings: () => void;
@@ -77,6 +79,12 @@ interface InvoiceEditorProps {
 }
 
 const PAYMENT_METHODS: PaymentMethod[] = ['cash', 'card', 'transfer'];
+
+// The preview frame: from below the "Predogled (A4)" row to the bottom of the
+// window (the top menu, back links and that row take ~205px; min. 560px); the
+// A4 sheet inside is scaled to fit it (render.ts), so a one-page invoice is
+// seen whole without any scrollbar.
+const PREVIEW_HEIGHT = 'h-[max(560px,calc(100vh-223px))]';
 
 const CELL_INPUT =
   'w-full min-w-0 rounded border border-transparent bg-transparent px-1.5 py-1 text-sm text-[var(--ink,#1c2624)] hover:border-[var(--line,#ccd6d4)] focus:border-[var(--accent,#2e6e62)] focus:bg-[var(--surface,#fff)] focus:outline-none';
@@ -98,6 +106,18 @@ function vatLabel(rate: number): string {
   return rate === 0 ? 'oproščeno' : `${String(rate).replace('.', ',')} %`;
 }
 
+function toInvoiceMaterial(u: MaterialUsage): InvoiceMaterial {
+  return {
+    usageId: u.id,
+    name: materialLabel(u),
+    code: u.productCode,
+    lot: u.lot,
+    serial: u.serial,
+    expiry: u.expiryDate,
+    teeth: u.teeth,
+  };
+}
+
 function sameDraft(a: { fields: DraftFields; lines: InvoiceLineDraft[] }, b: { fields: DraftFields; lines: InvoiceLineDraft[] }) {
   const strip = (lines: InvoiceLineDraft[]) => lines.map(({ key: _key, ...rest }) => rest);
   return JSON.stringify(a.fields) === JSON.stringify(b.fields) && JSON.stringify(strip(a.lines)) === JSON.stringify(strip(b.lines));
@@ -106,23 +126,30 @@ function sameDraft(a: { fields: DraftFields; lines: InvoiceLineDraft[] }, b: { f
 export function InvoiceEditor(props: InvoiceEditorProps) {
   const { invoiceId, onBack, backLabel, onOpenInvoice } = props;
   const { practiceName } = usePracticeContext();
-  const { invoice, loading, error, reload, saveDraft, deleteDraft, issue, setPaid, cancel, sendByEmail, sendAftercare } = useInvoice(invoiceId);
+  const { invoice, loading, error, reload, saveDraft, deleteDraft, issueBill, setPaid, cancel, sendByEmail, sendAftercare } = useInvoice(invoiceId);
   // FURS davčno potrjevanje: on once the premise is registered (Nastavitve →
   // Podatki za račune); cash/card invoices then go to FURS right after issuing.
   const furs = useFurs();
   const [emailOpen, setEmailOpen] = useState(false);
   const { overrides: templateOverrides } = useEmailTemplates();
-  const { settings, loading: settingsLoading, reload: reloadSettings } = useInvoiceSettings();
-  const liveIssuer = useMemo(() => settingsToIssuer(settings), [settings]);
+  // The issuer's details (migration 065); the practice's settings row only as
+  // a fallback before that migration.
+  const legacySettings = useInvoiceSettings();
+  const issuersHook = useIssuers();
+  const { reload: reloadLegacySettings } = legacySettings;
+  const { reload: reloadIssuers } = issuersHook;
 
   // Settings may be changed in another browser tab (e.g. the roll width) —
   // pick them up when this one comes back into focus.
   useEffect(() => {
-    const onFocus = () => reloadSettings();
+    const onFocus = () => {
+      void reloadLegacySettings();
+      void reloadIssuers();
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [reloadSettings]);
-  const { services, links, setServiceLink } = usePriceList();
+  }, [reloadLegacySettings, reloadIssuers]);
+  const { services: allServices, links, setServiceLink } = usePriceList();
   // "Dodaj iz karte" (migration 033): chart work → performed services → lines.
   const zzzsSetting = useZzzsSetting();
   const [chartOpen, setChartOpen] = useState(false);
@@ -132,11 +159,34 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
   // Perio is billed by extent (how many teeth), so its price is checked by hand.
   const perioServiceIds = useMemo(
     () =>
-      new Set(services.filter((s) => effectiveChartLink(s.id, s.zzzsCode, links, zzzsSetting.enabled)?.trigger === 'perio').map((s) => s.id)),
-    [services, links, zzzsSetting.enabled]
+      new Set(
+        allServices.filter((s) => effectiveChartLink(s.id, s.zzzsCode, links, zzzsSetting.enabled)?.trigger === 'perio').map((s) => s.id),
+      ),
+    [allServices, links, zzzsSetting.enabled],
   );
 
-  const [fields, setFields] = useState<DraftFields>({ serviceDate: todayIso(), paymentMethod: 'cash', note: '', payer: EMPTY_PAYER, aftercareTopicIds: null });
+  const [fields, setFields] = useState<DraftFields>({
+    issuerId: null,
+    serviceDate: todayIso(),
+    paymentMethod: 'cash',
+    note: '',
+    payer: EMPTY_PAYER,
+    aftercareTopicIds: null,
+    materials: null,
+  });
+
+  // The invoice's issuer: chosen on a draft, fixed once issued.
+  const issuerId = (invoice?.status === 'draft' ? fields.issuerId : null) ?? invoice?.issuerId ?? null;
+  const issuer = issuersHook.issuers.find((i) => i.id === issuerId) ?? (issuerId ? null : issuersHook.defaultIssuer);
+  const settings = issuer?.details ?? legacySettings.settings;
+  const settingsLoading = legacySettings.loading || issuersHook.loading;
+  const liveIssuer = useMemo(() => settingsToIssuer(settings), [settings]);
+  const multiIssuer = issuersHook.active.length > 1;
+  const allowedMethods = issuer?.paymentMethods ?? PAYMENT_METHODS;
+  // Only this issuer's price-list items can go on its invoice.
+  // This issuer's price-list items; the other issuers' items may go on the
+  // same draft too — issuing then makes one invoice per issuer (migration 067).
+  const services = useMemo(() => allServices.filter((s) => !issuer || !s.issuerId || s.issuerId === issuer.id), [allServices, issuer]);
   const [lines, setLines] = useState<InvoiceLineDraft[]>([]);
   const planItemsOnInvoice = useMemo(
     () => new Set(lines.map((l) => l.treatmentPlanItemId).filter((id): id is string => !!id)),
@@ -145,6 +195,10 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<'issue' | 'delete' | 'cancel' | null>(null);
+  // Which invoice of the bill the preview shows ('main' = this one, else a sibling key).
+  const [previewTab, setPreviewTab] = useState<string>('main');
+  // Payment method per other issuer when the bill is split (issuer id → method).
+  const [billMethods, setBillMethods] = useState<Record<string, PaymentMethod>>({});
   const [issueAndPrint, setIssueAndPrint] = useState(false);
   const [printWhenIssued, setPrintWhenIssued] = useState(false);
 
@@ -161,6 +215,29 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     return activeTopics.filter((t) => t.categoryIds.some((c) => categoryIds.has(c))).map((t) => t.id);
   }, [lines, services, activeTopics]);
   const tickedTopicIds = fields.aftercareTopicIds ?? autoTopicIds;
+
+  // Materials used (MDR, migration 063): those from the visits the chart lines
+  // come from or on the service date are ticked automatically, until changed
+  // by hand (then fields.materials holds the explicit choice).
+  const materialCandidates = useInvoiceMaterialCandidates(
+    invoice?.patientId ?? null,
+    lines.map((l) => l.performedServiceId).filter((id): id is string => !!id),
+    fields.serviceDate,
+    !!invoice && invoice.status === 'draft' && invoice.kind === 'invoice',
+  );
+  const autoMaterials = useMemo(
+    () => materialCandidates.candidates.filter((c) => c.auto).map(toInvoiceMaterial),
+    [materialCandidates.candidates],
+  );
+  const tickedMaterials = fields.materials ?? autoMaterials;
+
+  function toggleMaterial(candidate: InvoiceMaterialCandidate) {
+    const ticked = tickedMaterials.some((m) => m.usageId === candidate.id);
+    setFields({
+      ...fields,
+      materials: ticked ? tickedMaterials.filter((m) => m.usageId !== candidate.id) : [...tickedMaterials, toInvoiceMaterial(candidate)],
+    });
+  }
 
   function toggleTopic(id: string) {
     const next = tickedTopicIds.includes(id) ? tickedTopicIds.filter((t) => t !== id) : [...tickedTopicIds, id];
@@ -216,16 +293,43 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
   useEffect(() => {
     if (!invoice) return;
     setFields({
+      issuerId: invoice.issuerId,
       serviceDate: invoice.serviceDate,
       paymentMethod: invoice.paymentMethod,
       note: invoice.note,
       payer: invoice.buyer,
       aftercareTopicIds: invoice.aftercareTopicIds,
+      materials: invoice.materials,
     });
     setLines(invoice.lines);
   }, [invoice]);
 
   const isDraft = invoice?.status === 'draft';
+
+  // The draft's lines per issuer — more than one group = several invoices on issue.
+  const billGroups = useMemo(() => {
+    if (!isDraft || invoice?.kind !== 'invoice') return [];
+    const groups = new Map<string, InvoiceLineDraft[]>();
+    for (const line of lines) {
+      const id = allServices.find((s) => s.id === line.serviceId)?.issuerId ?? issuerId;
+      if (!id) continue;
+      groups.set(id, [...(groups.get(id) ?? []), line]);
+    }
+    // The draft's own issuer first.
+    return [...groups.entries()]
+      .map(([id, groupLines]) => ({ issuerId: id, lines: groupLines }))
+      .sort((a, b) => (a.issuerId === issuerId ? -1 : b.issuerId === issuerId ? 1 : 0));
+  }, [isDraft, invoice?.kind, lines, allServices, issuerId]);
+  const splitBill = billGroups.length > 1;
+
+  // A draft whose payment method this issuer doesn't accept (e.g. after the
+  // settings changed) switches to the issuer's default.
+  useEffect(() => {
+    if (isDraft && invoice?.kind === 'invoice' && issuer && !issuer.paymentMethods.includes(fields.paymentMethod)) {
+      setFields((f) => ({ ...f, paymentMethod: issuer.defaultPaymentMethod }));
+    }
+  }, [isDraft, invoice?.kind, issuer, fields.paymentMethod]);
+
   const dirty =
     !!invoice &&
     isDraft &&
@@ -233,11 +337,13 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       { fields, lines },
       {
         fields: {
+          issuerId: invoice.issuerId,
           serviceDate: invoice.serviceDate,
           paymentMethod: invoice.paymentMethod,
           note: invoice.note,
           payer: invoice.buyer,
           aftercareTopicIds: invoice.aftercareTopicIds,
+          materials: invoice.materials,
         },
         lines: invoice.lines,
       }
@@ -270,11 +376,91 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
         website: liveIssuer.website,
       },
       buyer: isDraft ? fields.payer : invoice.buyer,
-      lines: isDraft ? lines : invoice.lines,
+      // A split draft previews its own issuer's invoice; the others are listed beside the totals.
+      lines: isDraft ? (splitBill ? (billGroups[0]?.lines ?? []) : lines) : invoice.lines,
       note: (isDraft ? fields.note : invoice.note) || null,
       fiscal: invoice.furs?.zoi ? { zoi: invoice.furs.zoi, eor: invoice.furs.eor } : null,
+      materials: isDraft ? tickedMaterials : invoice.materials,
     };
-  }, [invoice, isDraft, fields, lines, settings, liveIssuer]);
+  }, [invoice, isDraft, fields, lines, settings, liveIssuer, tickedMaterials]);
+
+  // The bill's other invoices (migration 067) as documents: on a split draft
+  // the other issuers' future invoices, on an issued one its siblings. Shown,
+  // printed and emailed together with this one.
+  const otherDocs = useMemo(() => {
+    if (!invoice) return [];
+    const issuerDetails = (id: string | null) => issuersHook.issuers.find((i) => i.id === id)?.details ?? settings;
+    // Legal details from the issue-time snapshot, presentation from the current settings.
+    const present = (snapshot: InvoiceSettings | null, id: string | null) => {
+      const live = settingsToIssuer(issuerDetails(id));
+      return {
+        ...settingsToIssuer(snapshot ?? issuerDetails(id)),
+        logoDataUrl: live.logoDataUrl,
+        footerNote: live.footerNote,
+        phone: live.phone,
+        email: live.email,
+        website: live.website,
+      };
+    };
+    if (isDraft) {
+      return billGroups.slice(1).map((g) => ({
+        key: g.issuerId,
+        invoiceId: null as string | null,
+        issuerId: g.issuerId,
+        fursQrValue: null as string | null,
+        doc: {
+          status: 'draft',
+          kind: 'invoice',
+          number: null,
+          originalNumber: null,
+          issuedAt: null,
+          serviceDate: fields.serviceDate,
+          dueDate: null,
+          paymentMethod: methodFor(g.issuerId),
+          paidAt: null,
+          cancelled: false,
+          issuer: present(null, g.issuerId),
+          buyer: fields.payer,
+          lines: g.lines,
+          note: fields.note || null,
+          fiscal: null,
+          materials: null,
+        } as InvoiceDocument,
+      }));
+    }
+    return invoice.billSiblings.map((b) => ({
+      key: b.id,
+      invoiceId: b.id as string | null,
+      issuerId: b.issuerId as string,
+      fursQrValue: b.furs?.qr ?? null,
+      doc: {
+        status: b.status,
+        kind: b.kind,
+        number: b.number,
+        originalNumber: null,
+        issuedAt: b.issuedAt,
+        serviceDate: b.serviceDate,
+        dueDate: b.dueDate,
+        paymentMethod: b.paymentMethod,
+        paidAt: b.paidAt,
+        cancelled: !!b.cancelledAt,
+        issuer: present(b.issuerSnapshot, b.issuerId),
+        buyer: b.buyer,
+        lines: b.lines,
+        note: b.note || null,
+        fiscal: b.furs?.zoi ? { zoi: b.furs.zoi, eor: b.furs.eor } : null,
+        materials: null,
+      } as InvoiceDocument,
+    }));
+    // methodFor reads billMethods/fields/issuers, all listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoice, isDraft, billGroups, billMethods, fields, issuersHook.issuers, settings]);
+
+  /** The QR codes of one document (UPN for an unpaid transfer, FURS once confirmed). */
+  function qrsFor(document: InvoiceDocument, fursValue: string | null) {
+    const upnInput = upnQrInputFor(document);
+    return { upnQrSvg: upnInput ? upnQrSvg(upnQrPayload(upnInput)) : null, fursQrSvg: fursValue ? fursQrSvg(fursValue) : null };
+  }
 
   // The FURS QR code of a fiscally verified invoice (null otherwise).
   const fursQr = useMemo(() => (invoice?.furs?.qr ? fursQrSvg(invoice.furs.qr) : null), [invoice]);
@@ -357,16 +543,24 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     const topicIds = invoice?.patientId ? tickedTopicIds : [];
     setAftercareNotice(null);
     const ok = await run(async () => {
-      if (dirty || fields.aftercareTopicIds === null) {
-        const saved = await saveDraft({ ...fields, aftercareTopicIds: topicIds }, lines);
+      if (dirty || fields.aftercareTopicIds === null || fields.materials === null) {
+        // The materials on screen are frozen onto the issued invoice.
+        const materials = invoice?.kind === 'invoice' && tickedMaterials.length ? tickedMaterials : fields.materials;
+        const saved = await saveDraft({ ...fields, aftercareTopicIds: topicIds, materials }, lines);
         if (saved.error) return saved;
       }
-      const issued = await issue();
+      // One invoice per issuer when the draft holds several issuers' items.
+      const methods: Record<string, PaymentMethod> = {};
+      if (issuerId) methods[issuerId] = fields.paymentMethod;
+      for (const g of billGroups) if (g.issuerId !== issuerId) methods[g.issuerId] = methodFor(g.issuerId);
+      const issued = await issueBill(methods);
       if (issued.error) return issued;
       // Straight to FURS. A FURS problem doesn't undo the issue — the invoice
-      // shows its FURS status, and the retry job re-sends a pending one.
-      if (needsFurs(fields.paymentMethod)) {
-        await fiscalizeInvoice(invoiceId);
+      // shows its FURS status, and the retry job re-sends a pending one. (The
+      // function skips bank transfers and issuers without a registered premise.)
+      const ids = issued.ids ?? [invoiceId];
+      if (ids.length > 1 || needsFurs(fields.paymentMethod)) {
+        for (const id of ids) await fiscalizeInvoice(id);
         await reload();
       }
       // The aftercare email. Its outcome is shown, never undoes the issue.
@@ -376,9 +570,43 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     if (ok && issueAndPrint) setPrintWhenIssued(true);
   }
 
-  /** Cash and card invoices go to FURS once the premise is registered. */
+  /** The draft's own issuer (its other issuers' items stay — they become
+      separate invoices on issue); its default payment method unless the
+      current one is accepted. */
+  function changeIssuer(nextId: string) {
+    const next = issuersHook.issuers.find((i) => i.id === nextId);
+    if (!next || next.id === issuerId) return;
+    setFields({
+      ...fields,
+      issuerId: next.id,
+      paymentMethod: next.paymentMethods.includes(fields.paymentMethod) ? fields.paymentMethod : next.defaultPaymentMethod,
+    });
+  }
+
+  // Items of the other (active) issuers, offered in the picker below this
+  // issuer's own.
+  const otherIssuerServices = useMemo(() => {
+    const activeIds = new Set(issuersHook.active.map((i) => i.id));
+    return allServices.filter((s) => !!s.issuerId && s.issuerId !== issuer?.id && activeIds.has(s.issuerId));
+  }, [allServices, issuer, issuersHook.active]);
+
+  /** Which issuer a draft line goes to: its price-list item's issuer, else the draft's own. */
+  function lineIssuerId(line: InvoiceLineDraft): string | null {
+    return allServices.find((s) => s.id === line.serviceId)?.issuerId ?? issuerId;
+  }
+
+  /** A split bill's payment method for another issuer: as chosen, else the draft's when accepted, else its default. */
+  function methodFor(otherId: string): PaymentMethod {
+    const other = issuersHook.issuers.find((i) => i.id === otherId);
+    if (!other) return fields.paymentMethod;
+    const chosen = billMethods[otherId];
+    if (chosen && other.paymentMethods.includes(chosen)) return chosen;
+    return other.paymentMethods.includes(fields.paymentMethod) ? fields.paymentMethod : other.defaultPaymentMethod;
+  }
+
+  /** Cash and card invoices go to FURS once the issuer's premise is registered. */
   function needsFurs(method: PaymentMethod): boolean {
-    return furs.fursActive && method !== 'transfer';
+    return furs.fursActiveFor(issuerId) && method !== 'transfer';
   }
 
   async function handleSendToFurs() {
@@ -437,17 +665,22 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     else if (result.creditNoteId) onOpenInvoice(result.creditNoteId);
   }
 
-  function printAs(format: 'a4' | 'receipt') {
+  async function printAs(format: 'a4' | 'receipt') {
     if (!doc) return;
     // Audit log (migration 056): a printout of a patient's invoice.
     if (invoice?.patientId) void logPatientAccess(invoice.patientId, 'print', { document: 'racun', number: invoice.number ?? '' });
-    if (format === 'a4') {
-      // With Paged.js the document lays out its pages, then prints itself.
-      printHtml(renderInvoiceHtml(doc, { format: 'a4' }, { upnQrSvg: qrSvg, fursQrSvg: fursQr, pagedScript: pagedScript ?? undefined, autoPrint: true }), {
-        selfPrinting: !!pagedScript,
-      });
-    } else {
-      printHtml(renderInvoiceHtml(doc, { format: 'receipt', widthMm: settings.receiptWidthMm }, { upnQrSvg: qrSvg, fursQrSvg: fursQr }));
+    // This invoice and the rest of its bill (migration 067), one print dialog after another.
+    const all = [{ doc, qrs: { upnQrSvg: qrSvg, fursQrSvg: fursQr } }, ...otherDocs.map((o) => ({ doc: o.doc, qrs: qrsFor(o.doc, o.fursQrValue) }))];
+    for (const item of all) {
+      if (format === 'a4') {
+        // With Paged.js the document lays out its pages, then prints itself.
+        await printHtml(
+          renderInvoiceHtml(item.doc, { format: 'a4' }, { ...item.qrs, pagedScript: pagedScript ?? undefined, autoPrint: true }),
+          { selfPrinting: !!pagedScript }
+        );
+      } else {
+        await printHtml(renderInvoiceHtml(item.doc, { format: 'receipt', widthMm: settings.receiptWidthMm }, item.qrs));
+      }
     }
   }
 
@@ -609,41 +842,42 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold text-[var(--ink,#1c2624)]">
-            {isDraft ? `Nov ${kindLabel.toLowerCase()} (osnutek)` : `${kindLabel} ${invoice.number}`}
-          </h1>
-          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${INVOICE_STATE_META[state].className}`}>
-            {INVOICE_STATE_META[state].label}
-          </span>
-          <span className="text-sm text-[var(--ink-soft,#45524f)]">{isDraft ? fields.payer.name : invoice.buyer.name}</span>
-        </div>
-
-        {isDraft && !settingsOk && (
-          <div className="flex flex-wrap items-center gap-3 rounded border border-[#e0231c] bg-[#fdecea] px-3 py-2 text-sm text-[#8a1c14]">
-            Pred izdajo računa izpolnite podatke izdajatelja (vsaj naziv in davčno številko).
-            <button type="button" onClick={leave(props.onNavigateInvoiceSettings)} className="font-semibold underline">
-              Odpri Nastavitve → Podatki za račune
-            </button>
-          </div>
-        )}
-        {isDraft && fields.paymentMethod !== 'transfer' && !furs.loading && !furs.fursActive && (
-          <p className="rounded border border-[#EF9F27] bg-[#fff6e5] px-3 py-2 text-sm text-[#6b4a00]">
-            Davčno potrjevanje (FURS) še ni vključeno — poslovni prostor ni prijavljen. Računov, plačanih z gotovino ali
-            kartico, zato še ne uporabljajte za resnična plačila.
-          </p>
-        )}
-        {isDraft && needsFurs(fields.paymentMethod) && !furs.loading && !furs.profile.taxNumber && (
-          <div className="flex flex-wrap items-center gap-3 rounded border border-[#e0231c] bg-[#fdecea] px-3 py-2 text-sm text-[#8a1c14]">
-            Za davčno potrjevanje potrebujemo vašo osebno davčno številko.
-            <button type="button" onClick={leave(props.onNavigateProfileSettings)} className="font-semibold underline">
-              Odpri Nastavitve → Moj profil
-            </button>
-          </div>
-        )}
-
         <div className="grid gap-6 min-[1200px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          {/* ---- Left: editor (draft) or details (issued) ---- */}
+          {/* ---- Left: title, notices, editor (draft) or details (issued) ---- */}
+          <div className="flex min-w-0 flex-col gap-4">
+          {/* Same height as the "Predogled (A4)" row, so both columns' boxes start level. */}
+          <div className="flex min-h-[36px] flex-wrap items-center gap-3">
+            <h1 className="text-2xl font-semibold leading-9 text-[var(--ink,#1c2624)]">
+              {isDraft ? `Nov ${kindLabel.toLowerCase()} (osnutek)` : `${kindLabel} ${invoice.number}`}
+            </h1>
+            <span className={`rounded-full px-3 py-1 text-xs font-semibold ${INVOICE_STATE_META[state].className}`}>
+              {INVOICE_STATE_META[state].label}
+            </span>
+            <span className="text-sm text-[var(--ink-soft,#45524f)]">{isDraft ? fields.payer.name : invoice.buyer.name}</span>
+          </div>
+
+          {isDraft && !settingsOk && (
+            <div className="flex flex-wrap items-center gap-3 rounded border border-[#e0231c] bg-[#fdecea] px-3 py-2 text-sm text-[#8a1c14]">
+              Pred izdajo računa izpolnite podatke izdajatelja (vsaj naziv in davčno številko).
+              <button type="button" onClick={leave(props.onNavigateInvoiceSettings)} className="font-semibold underline">
+                Odpri Nastavitve → Izdajatelji
+              </button>
+            </div>
+          )}
+          {isDraft && fields.paymentMethod !== 'transfer' && !furs.loading && !furs.fursActiveFor(issuerId) && (
+            <p className="rounded border border-[#EF9F27] bg-[#fff6e5] px-3 py-2 text-sm text-[#6b4a00]">
+              Davčno potrjevanje (FURS) {multiIssuer ? `za izdajatelja »${issuerLabel(issuer)}« ` : ''}še ni vključeno — poslovni prostor ni
+              prijavljen. Računov, plačanih z gotovino ali kartico, zato še ne uporabljajte za resnična plačila.
+            </p>
+          )}
+          {isDraft && needsFurs(fields.paymentMethod) && !furs.loading && !furs.profile.taxNumber && (
+            <div className="flex flex-wrap items-center gap-3 rounded border border-[#e0231c] bg-[#fdecea] px-3 py-2 text-sm text-[#8a1c14]">
+              Za davčno potrjevanje potrebujemo vašo osebno davčno številko.
+              <button type="button" onClick={leave(props.onNavigateProfileSettings)} className="font-semibold underline">
+                Odpri Nastavitve → Moj profil
+              </button>
+            </div>
+          )}
           <div className="flex flex-col gap-5 rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-5">
             {isDraft ? (
               <div className="flex flex-wrap gap-6">
@@ -656,10 +890,26 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                     className="rounded border border-[var(--line,#ccd6d4)] px-3 py-1.5 text-sm"
                   />
                 </label>
+                {multiIssuer && invoice.kind === 'invoice' && (
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Izdajatelj</span>
+                    <select
+                      value={issuerId ?? ''}
+                      onChange={(e) => changeIssuer(e.target.value)}
+                      className="rounded border border-[var(--line,#ccd6d4)] px-3 py-1.5 text-sm"
+                    >
+                      {issuersHook.active.map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {issuerLabel(i)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <div className="flex flex-col gap-1">
                   <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Način plačila</span>
                   <div className="flex gap-1.5">
-                    {PAYMENT_METHODS.map((m) => (
+                    {PAYMENT_METHODS.filter((m) => allowedMethods.includes(m)).map((m) => (
                       <button
                         key={m}
                         type="button"
@@ -735,6 +985,30 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                   {invoice.issuedAt ? formatDateTime(invoice.issuedAt) : ''}
                   {invoice.issuedByEmail ? ` · ${invoice.issuedByEmail}` : ''}
                 </dd>
+                {issuersHook.issuers.length > 1 && (
+                  <>
+                    <dt className="text-[var(--ink-soft,#45524f)]">Izdajatelj</dt>
+                    <dd>{issuerLabel(issuer)}</dd>
+                  </>
+                )}
+                {invoice.billSiblings.length > 0 && (
+                  <>
+                    <dt className="text-[var(--ink-soft,#45524f)]">Izdano skupaj z</dt>
+                    <dd className="flex flex-col gap-0.5">
+                      {invoice.billSiblings.map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={leave(() => onOpenInvoice(b.id))}
+                          className="w-fit text-left text-[var(--accent,#2e6e62)] hover:underline"
+                        >
+                          {b.number ?? 'račun'} — {issuerLabel(issuersHook.issuers.find((i) => i.id === b.issuerId))}, {formatEur(b.totalEur)} (
+                          {PAYMENT_METHOD_LABELS[b.paymentMethod]})
+                        </button>
+                      ))}
+                    </dd>
+                  </>
+                )}
                 <dt className="text-[var(--ink-soft,#45524f)]">Storitev opravljena</dt>
                 <dd>{formatDate(invoice.serviceDate)}</dd>
                 <dt className="text-[var(--ink-soft,#45524f)]">Način plačila</dt>
@@ -841,6 +1115,11 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                       <td className="px-1.5 py-1 text-[var(--muted,#6f7c79)]">{line.code}</td>
                       <td className="px-1.5 py-1">
                         {line.name}
+                        {splitBill && lineIssuerId(line) !== issuerId && (
+                          <span className="ml-1.5 whitespace-nowrap rounded-full bg-[#eef3f8] px-2 py-0.5 text-[11px] text-[#2c4a66]">
+                            {issuerLabel(issuersHook.issuers.find((i) => i.id === lineIssuerId(line)))} — ločen račun
+                          </span>
+                        )}
                         {line.serviceId && perioServiceIds.has(line.serviceId) && (
                           <span className="block text-xs text-[#6b4a00]">Cena je odvisna od obsega zdravljenja — preverite jo.</span>
                         )}
@@ -916,7 +1195,19 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                     <td colSpan={9} className="p-0.5">
                       <div className="flex items-center gap-2">
                         <div className="flex-1">
-                          <ServicePicker services={services} onPick={addService} />
+                          <ServicePicker
+                            services={services}
+                            onPick={addService}
+                            other={
+                              multiIssuer && invoice.kind === 'invoice'
+                                ? {
+                                    services: otherIssuerServices,
+                                    issuerName: (svc) => issuerLabel(issuersHook.issuers.find((i) => i.id === svc.issuerId)),
+                                    onPick: addService,
+                                  }
+                                : undefined
+                            }
+                          />
                         </div>
                         {invoice.patientId && (
                           <button
@@ -956,6 +1247,40 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
               ))}
               <span className="text-lg font-bold">Skupaj za plačilo: {formatEur(invoiceTotal(shownLines))}</span>
             </div>
+            {splitBill && (
+              <div className="flex flex-col gap-2 rounded border border-[#9fb8cf] bg-[#f3f7fb] p-3 text-sm text-[var(--ink,#1c2624)]">
+                <span className="font-semibold">Ob izdaji nastane {billGroups.length} {billGroups.length === 2 ? 'računa' : 'računi'} — po en za vsakega izdajatelja:</span>
+                {billGroups.map((g) => {
+                  const groupIssuer = issuersHook.issuers.find((i) => i.id === g.issuerId);
+                  const own = g.issuerId === issuerId;
+                  return (
+                    <div key={g.issuerId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="min-w-[180px] font-medium">{issuerLabel(groupIssuer)}</span>
+                      <span>{formatEur(invoiceTotal(g.lines))}</span>
+                      {own ? (
+                        <span className="text-[var(--ink-soft,#45524f)]">{PAYMENT_METHOD_LABELS[fields.paymentMethod]} (zgoraj)</span>
+                      ) : (
+                        <select
+                          value={methodFor(g.issuerId)}
+                          onChange={(e) => setBillMethods({ ...billMethods, [g.issuerId]: e.target.value as PaymentMethod })}
+                          className="rounded border border-[var(--line,#ccd6d4)] px-2 py-1 text-sm"
+                        >
+                          {(groupIssuer?.paymentMethods ?? PAYMENT_METHODS).map((m) => (
+                            <option key={m} value={m}>
+                              {PAYMENT_METHOD_LABELS[m]}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })}
+                <span className="text-xs text-[var(--ink-soft,#45524f)]">
+                  Vsak račun dobi svojo številko in se davčno potrdi pod svojim izdajateljem. Predogled desno kaže vse račune;
+                  natisnejo in pošljejo se skupaj.
+                </span>
+              </div>
+            )}
 
             {isDraft ? (
               <label className="flex flex-col gap-1">
@@ -970,6 +1295,60 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
             ) : (
               invoice.note && <p className="text-sm text-[var(--ink-soft,#45524f)]">Opomba: {invoice.note}</p>
             )}
+
+            {invoice.patientId &&
+              invoice.kind === 'invoice' &&
+              (isDraft ? materialCandidates.candidates.length > 0 : (invoice.materials?.length ?? 0) > 0) && (
+                <div className="flex flex-col gap-2 rounded border border-[var(--line,#ccd6d4)] p-3">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-sm font-semibold text-[var(--ink,#1c2624)]">Uporabljeni materiali na računu</span>
+                    {isDraft && fields.materials !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setFields({ ...fields, materials: null })}
+                        className="text-xs text-[var(--accent,#2e6e62)] hover:underline"
+                      >
+                        Označi samodejno po obiskih
+                      </button>
+                    )}
+                  </div>
+                  {isDraft ? (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        {materialCandidates.candidates
+                          .slice()
+                          .reverse()
+                          .map((c) => (
+                            <label key={c.id} className="flex items-start gap-1.5 text-sm text-[var(--ink,#1c2624)]">
+                              <input
+                                type="checkbox"
+                                className="mt-1"
+                                checked={tickedMaterials.some((m) => m.usageId === c.id)}
+                                onChange={() => toggleMaterial(c)}
+                              />
+                              <span>
+                                {materialLabel(c)}
+                                <span className="text-xs text-[var(--ink-soft,#45524f)]">
+                                  {' '}
+                                  · {formatDateSl(c.visitDate)}
+                                  {c.teeth.length > 0 && ` · zob ${c.teeth.join(', ')}`}
+                                  {c.lot && ` · LOT ${c.lot}`}
+                                </span>
+                              </span>
+                            </label>
+                          ))}
+                      </div>
+                      <span className="text-xs text-[var(--muted,#6f7c79)]">
+                        Samodejno so označeni materiali iz obiskov, iz katerih so postavke s karte, in z dne storitve.
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-sm text-[var(--ink,#1c2624)]">
+                      {(invoice.materials ?? []).map((m) => `${m.name}${m.lot ? ` (LOT ${m.lot})` : ''}`).join(', ')}
+                    </span>
+                  )}
+                </div>
+              )}
 
             {invoice.patientId &&
               invoice.kind === 'invoice' &&
@@ -1157,10 +1536,44 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
             </div>
           </div>
 
-          {/* ---- Right: live A4 preview — the same pages "Natisni A4" prints ---- */}
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Predogled (A4)</span>
-            <InvoicePreview render={renderPreview} className="h-[900px]" />
+          </div>
+
+          {/* ---- Right: live A4 preview — the same pages "Natisni A4" prints;
+                   one tab per invoice of the bill (migration 067) ---- */}
+          <div className="flex min-w-0 flex-col gap-4 min-[1200px]:sticky min-[1200px]:top-3 min-[1200px]:self-start">
+            <div className="flex min-h-[36px] flex-wrap items-center gap-2">
+              <span className="text-sm font-semibold text-[var(--ink-soft,#45524f)]">Predogled (A4)</span>
+              {otherDocs.length > 0 &&
+                [
+                  { key: 'main', label: `${issuerLabel(issuer)}${invoice.number ? ` · ${invoice.number}` : ''}` },
+                  ...otherDocs.map((o) => ({
+                    key: o.key,
+                    label: `${issuerLabel(issuersHook.issuers.find((x) => x.id === o.issuerId))}${o.doc.number ? ` · ${o.doc.number}` : ' · ob izdaji'}`,
+                  })),
+                ].map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setPreviewTab(t.key)}
+                    className={`rounded-full px-3 py-1 text-xs font-medium ${
+                      (previewTab === t.key || (t.key === 'main' && !otherDocs.some((o) => o.key === previewTab)))
+                        ? 'bg-[var(--accent,#2e6e62)] text-white'
+                        : 'border border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)] hover:border-[var(--accent,#2e6e62)]'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+            </div>
+            {/* The page is scaled to fit this frame, so a whole A4 sheet is visible without scrolling. */}
+            {(() => {
+              const other = otherDocs.find((o) => o.key === previewTab);
+              return other ? (
+                <BillDocPreview key={other.key} doc={other.doc} fursQrValue={other.fursQrValue} pagedScript={pagedScript} />
+              ) : (
+                <InvoicePreview render={renderPreview} className={PREVIEW_HEIGHT} />
+              );
+            })()}
           </div>
         </div>
       </div>
@@ -1202,6 +1615,17 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
             const script = pagedScript ?? (await loadPagedScript());
             return invoiceHtmlToPdfBase64(renderInvoiceHtml(doc, { format: 'a4' }, { upnQrSvg: qrSvg, fursQrSvg: fursQr, pagedScript: script }));
           }}
+          extraAttachments={otherDocs
+            .filter((o) => o.invoiceId && o.doc.status === 'issued')
+            .map((o) => ({
+              invoiceId: o.invoiceId as string,
+              filename: `${o.doc.kind === 'credit_note' ? 'Dobropis' : 'Racun'}-${issuerLabel(issuersHook.issuers.find((x) => x.id === o.issuerId)).replace(/[^\w-]+/g, '_')}-${o.doc.number}.pdf`,
+              previewHtml: renderInvoiceHtml(o.doc, { format: 'a4' }, { ...qrsFor(o.doc, o.fursQrValue), pagedScript: pagedScript ?? undefined }),
+              makePdf: async () => {
+                const script = pagedScript ?? (await loadPagedScript());
+                return invoiceHtmlToPdfBase64(renderInvoiceHtml(o.doc, { format: 'a4' }, { ...qrsFor(o.doc, o.fursQrValue), pagedScript: script }));
+              },
+            }))}
           onSend={async (input) => {
             const result = await sendByEmail(input);
             if (invoice.patientId && 'results' in result) void logPatientAccess(invoice.patientId, 'email', { document: 'racun', number: invoice.number ?? '' });
@@ -1212,9 +1636,20 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       )}
       {confirming === 'issue' && (
         <ConfirmDialog onCancel={() => setConfirming(null)} onConfirm={handleIssue} confirmLabel={issueAndPrint ? 'Izdaj in natisni' : 'Izdaj'}>
-          Ali res želite izdati račun za <strong>{formatEur(invoiceTotal(lines))}</strong>
-          {issueAndPrint ? ` in ga natisniti (${printFormatLabel(settings.defaultPrintFormat)})` : ''}? Po izdaji računa ni več
-          mogoče spreminjati — popravek je mogoč le s stornom.
+          {splitBill ? (
+            <>
+              Ali res želite izdati {billGroups.length} račune (skupaj <strong>{formatEur(invoiceTotal(lines))}</strong>) —{' '}
+              {billGroups.map((g) => `${issuerLabel(issuersHook.issuers.find((i) => i.id === g.issuerId))} ${formatEur(invoiceTotal(g.lines))}`).join(', ')}
+              {issueAndPrint ? ` in jih natisniti (${printFormatLabel(settings.defaultPrintFormat)})` : ''}? Po izdaji
+              računov ni več mogoče spreminjati — popravek je mogoč le s stornom.
+            </>
+          ) : (
+            <>
+              Ali res želite izdati račun za <strong>{formatEur(invoiceTotal(lines))}</strong>
+              {issueAndPrint ? ` in ga natisniti (${printFormatLabel(settings.defaultPrintFormat)})` : ''}? Po izdaji računa ni več
+              mogoče spreminjati — popravek je mogoč le s stornom.
+            </>
+          )}
         </ConfirmDialog>
       )}
       {confirming === 'delete' && (
@@ -1229,4 +1664,26 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       )}
     </>
   );
+}
+
+/** A4 preview of one more invoice of the bill (migration 067) — its own
+    component so the render callback only changes when the document does. */
+function BillDocPreview({ doc, fursQrValue, pagedScript }: { doc: InvoiceDocument; fursQrValue: string | null; pagedScript: string | null }) {
+  const render = useCallback<RenderPreview>(
+    ({ previewId, paged }) => {
+      const upnInput = upnQrInputFor(doc);
+      return renderInvoiceHtml(
+        doc,
+        { format: 'a4' },
+        {
+          upnQrSvg: upnInput ? upnQrSvg(upnQrPayload(upnInput)) : null,
+          fursQrSvg: fursQrValue ? fursQrSvg(fursQrValue) : null,
+          pagedScript: paged ? (pagedScript ?? undefined) : undefined,
+          previewId,
+        }
+      );
+    },
+    [doc, fursQrValue, pagedScript]
+  );
+  return <InvoicePreview render={render} className={PREVIEW_HEIGHT} />;
 }

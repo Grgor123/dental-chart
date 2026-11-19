@@ -27,6 +27,8 @@ const ENTITY_LABELS: Record<string, string> = {
   visit_addenda: 'Dopolnilo obiska',
   patient_consents: 'Soglasje',
   treatment_plans: 'Predračun',
+  material_usages: 'Material (MDR)',
+  material_items: 'Zaloga materiala',
 };
 
 const DOCUMENT_LABELS: Record<string, string> = {
@@ -35,6 +37,7 @@ const DOCUMENT_LABELS: Record<string, string> = {
   navodila: 'navodila po posegu',
   soglasje: 'soglasje',
   predracun: 'predračun',
+  sledljivost: 'sledljivost materialov',
 };
 
 // The most common field names in plain words; others are shown as stored.

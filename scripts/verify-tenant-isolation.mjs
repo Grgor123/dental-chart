@@ -616,6 +616,128 @@ async function main() {
     check('a browser cannot call the predračun signing function', !!signRpc, signRpc ? signRpc.message : 'call unexpectedly succeeded');
   }
 
+  // 4w. Materials / MDR traceability (063_material_traceability.sql) —
+  // account 2 can't add a product to account 1's catalogue or read it, can't
+  // record a material in account 1's visit, read its materials, or change /
+  // delete one.
+  if (foreignPatientId && account1PracticeId) {
+    const { error: productSpoof } = await client2
+      .from('material_products')
+      .insert({ practice_id: account1PracticeId, code_type: 'gs1', product_code: '09999999999999', name: 'Spoof' });
+    check("account 2 cannot add a product to account 1's material catalogue", !!productSpoof, productSpoof ? productSpoof.message : 'insert unexpectedly succeeded');
+    const { data: leakedProducts } = await client2.from('material_products').select('id').eq('practice_id', account1PracticeId);
+    check("account 2 cannot read account 1's material catalogue", !leakedProducts || leakedProducts.length === 0, `${leakedProducts?.length ?? 0} row(s) visible`);
+    const { data: account1Visit } = await client1.from('visits').select('id').eq('patient_id', foreignPatientId).limit(1).maybeSingle();
+    if (account1Visit) {
+      const { error: usageSpoof } = await client2.from('material_usages').insert({
+        practice_id: account1PracticeId,
+        patient_id: foreignPatientId,
+        visit_id: account1Visit.id,
+        code_type: 'gs1',
+        product_code: '09999999999999',
+        raw_code: '0109999999999999',
+      });
+      check("account 2 cannot record a material in account 1's visit", !!usageSpoof, usageSpoof ? usageSpoof.message : 'insert unexpectedly succeeded');
+    }
+    const { data: leakedUsages } = await client2.from('material_usages').select('id').eq('practice_id', account1PracticeId);
+    check("account 2 cannot read account 1's recorded materials", !leakedUsages || leakedUsages.length === 0, `${leakedUsages?.length ?? 0} row(s) visible`);
+    const { data: account1Usage } = await client1.from('material_usages').select('id').limit(1).maybeSingle();
+    if (account1Usage) {
+      const { data: changed } = await client2.from('material_usages').update({ lot: 'SPOOF' }).eq('id', account1Usage.id).select('id');
+      check("account 2 cannot change account 1's recorded material", !changed || changed.length === 0, `${changed?.length ?? 0} row(s) changed`);
+      const { data: deleted } = await client2.from('material_usages').delete().eq('id', account1Usage.id).select('id');
+      check("account 2 cannot delete account 1's recorded material", !deleted || deleted.length === 0, `${deleted?.length ?? 0} row(s) deleted`);
+    }
+    // Stock packages, opening, expiry settings.
+    const { data: account1Product } = await client1.from('material_products').select('id').limit(1).maybeSingle();
+    const { error: itemSpoof } = await client2.from('material_items').insert({
+      practice_id: account1PracticeId,
+      product_id: account1Product?.id ?? '00000000-0000-0000-0000-000000000000',
+      code_type: 'gs1',
+      product_code: '09999999999999',
+      raw_code: '0109999999999999',
+    });
+    check("account 2 cannot add a package to account 1's stock", !!itemSpoof, itemSpoof ? itemSpoof.message : 'insert unexpectedly succeeded');
+    const { data: leakedItems } = await client2.from('material_items').select('id').eq('practice_id', account1PracticeId);
+    check("account 2 cannot read account 1's stock", !leakedItems || leakedItems.length === 0, `${leakedItems?.length ?? 0} row(s) visible`);
+    const { data: account1Item } = await client1.from('material_items').select('id').limit(1).maybeSingle();
+    if (account1Item) {
+      const { data: changedItem } = await client2.from('material_items').update({ status: 'discarded' }).eq('id', account1Item.id).select('id');
+      check("account 2 cannot change account 1's stock package", !changedItem || changedItem.length === 0, `${changedItem?.length ?? 0} row(s) changed`);
+      const { error: openSpoof } = await client2.rpc('open_material_item', { p_item_id: account1Item.id, p_room_id: null });
+      check("account 2 cannot open account 1's stock package", !!openSpoof, openSpoof ? openSpoof.message : 'call unexpectedly succeeded');
+    }
+    const { error: settingsSpoof } = await client2.from('material_settings').insert({ practice_id: account1PracticeId, warn_days: 1 });
+    check("account 2 cannot set account 1's expiry notifications", !!settingsSpoof, settingsSpoof ? settingsSpoof.message : 'insert unexpectedly succeeded');
+  }
+
+  // 4x. Izdajatelji (065_issuers.sql) — account 2 can't add an issuer to
+  // account 1's practice, read its issuers, change one, make one the default,
+  // or put one of account 1's issuers on an invoice or price-list item.
+  if (account1PracticeId) {
+    const { error: issuerSpoof } = await client2.from('issuers').insert({ practice_id: account1PracticeId, short_name: 'Spoof' });
+    check("account 2 cannot add an issuer to account 1's practice", !!issuerSpoof, issuerSpoof ? issuerSpoof.message : 'insert unexpectedly succeeded');
+    const { data: leakedIssuers } = await client2.from('issuers').select('id').eq('practice_id', account1PracticeId);
+    check("account 2 cannot read account 1's issuers", !leakedIssuers || leakedIssuers.length === 0, `${leakedIssuers?.length ?? 0} row(s) visible`);
+    const { data: account1Issuer } = await client1.from('issuers').select('id').limit(1).maybeSingle();
+    if (account1Issuer) {
+      const { data: changedIssuer } = await client2.from('issuers').update({ iban: 'SPOOF' }).eq('id', account1Issuer.id).select('id');
+      check("account 2 cannot change account 1's issuer", !changedIssuer || changedIssuer.length === 0, `${changedIssuer?.length ?? 0} row(s) changed`);
+      const { error: defaultSpoof } = await client2.rpc('set_default_issuer', { p_issuer_id: account1Issuer.id });
+      check("account 2 cannot make account 1's issuer a default", !!defaultSpoof, defaultSpoof ? defaultSpoof.message : 'call unexpectedly succeeded');
+      const { data: account2PracticeRow } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+      const { data: invoiceSpoof, error: invoiceSpoofError } = await client2
+        .from('invoices')
+        .insert({ practice_id: account2PracticeRow?.practice_id, issuer_id: account1Issuer.id })
+        .select('id');
+      check(
+        "account 2 cannot issue as account 1's issuer",
+        !!invoiceSpoofError,
+        invoiceSpoofError ? invoiceSpoofError.message : `insert unexpectedly succeeded (${invoiceSpoof?.length ?? 0})`
+      );
+      if (invoiceSpoof?.length) await client2.from('invoices').delete().eq('id', invoiceSpoof[0].id);
+      const { data: serviceSpoof, error: serviceSpoofError } = await client2
+        .from('services')
+        .insert({ practice_id: account2PracticeRow?.practice_id, name: 'Spoof', price_eur: 1, issuer_id: account1Issuer.id })
+        .select('id');
+      check(
+        "account 2 cannot sell a price-list item as account 1's issuer",
+        !!serviceSpoofError,
+        serviceSpoofError ? serviceSpoofError.message : `insert unexpectedly succeeded (${serviceSpoof?.length ?? 0})`
+      );
+      if (serviceSpoof?.length) await client2.from('services').delete().eq('id', serviceSpoof[0].id);
+    }
+    // 067: account 2 can't issue (split) a draft of account 1.
+    const { data: account1Draft } = await client1.from('invoices').select('id').eq('status', 'draft').limit(1).maybeSingle();
+    if (account1Draft) {
+      const { error: billSpoof } = await client2.rpc('issue_bill', { p_invoice_id: account1Draft.id, p_methods: {} });
+      check("account 2 cannot issue account 1's draft", !!billSpoof, billSpoof ? billSpoof.message : 'call unexpectedly succeeded');
+    }
+    // 066: certificates — public details readable only by the own practice;
+    // the Vault read/write functions are closed to browsers.
+    const { data: leakedCerts } = await client2.from('issuer_furs_certificates').select('issuer_id').eq('practice_id', account1PracticeId);
+    check("account 2 cannot read account 1's FURS certificates", !leakedCerts || leakedCerts.length === 0, `${leakedCerts?.length ?? 0} row(s) visible`);
+    if (account1Issuer) {
+      const { error: certReadSpoof } = await client2.rpc('get_issuer_furs_certificate', { p_issuer_id: account1Issuer.id });
+      check('a browser cannot read a FURS certificate key', !!certReadSpoof, certReadSpoof ? certReadSpoof.message : 'call unexpectedly succeeded');
+      const { error: certWriteSpoof } = await client2.rpc('set_issuer_furs_certificate', {
+        p_issuer_id: account1Issuer.id,
+        p_secret: '{}',
+        p_subject: 'CN=Spoof',
+        p_issuer_name: 'CN=Spoof',
+        p_serial: '1',
+        p_tax_number: '12345678',
+        p_valid_from: null,
+        p_valid_to: null,
+        p_user: null,
+      });
+      check('a browser cannot store a FURS certificate', !!certWriteSpoof, certWriteSpoof ? certWriteSpoof.message : 'call unexpectedly succeeded');
+    }
+    const { error: sequenceRead } = await client2.from('issuer_invoice_sequences').select('issuer_id').limit(1);
+    const { data: sequences } = await client2.from('issuer_invoice_sequences').select('issuer_id').limit(1);
+    check('a browser cannot read invoice numbering', !!sequenceRead || !sequences || sequences.length === 0, `${sequences?.length ?? 0} row(s) visible`);
+  }
+
   // 5. Account 2 can create its own patient, and account 1 still can't see it.
   // patients.practice_id has no auto-stamp trigger (it's the root table, no
   // parent row to derive it from) — the real app sets it explicitly via

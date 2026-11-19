@@ -34,6 +34,8 @@ export interface Service {
   /** ZZZS code this service corresponds to (migration 033), null = own service. */
   zzzsCode: string | null;
   isActive: boolean;
+  /** Who sells it (migration 065); null only before that migration. */
+  issuerId: string | null;
 }
 
 /** What the service form edits. `code`/`description` are plain strings here
@@ -48,10 +50,12 @@ export interface ServiceFields {
   unit: string;
   /** Empty = none. */
   zzzsCode: string;
+  /** Who sells it (migration 065); null/undefined = the default issuer (new) / unchanged (edit). */
+  issuerId?: string | null;
 }
 
 const CATEGORY_COLUMNS = 'id, name, sort_order';
-const SERVICE_COLUMNS = 'id, category_id, code, name, description, price_eur, vat_rate, unit, zzzs_code, is_active';
+const SERVICE_COLUMNS = 'id, category_id, code, name, description, price_eur, vat_rate, unit, zzzs_code, is_active, issuer_id';
 
 function rowToCategory(row: Record<string, unknown>): ServiceCategory {
   return { id: row.id as string, name: row.name as string, sortOrder: row.sort_order as number };
@@ -100,6 +104,7 @@ function rowToService(row: Record<string, unknown>): Service {
     unit: (row.unit as string | null) ?? 'kos',
     zzzsCode: (row.zzzs_code as string | null) ?? null,
     isActive: row.is_active as boolean,
+    issuerId: (row.issuer_id as string | null) ?? null,
   };
 }
 
@@ -219,6 +224,7 @@ export function usePriceList() {
         vat_rate: fields.vatRate,
         unit: fields.unit.trim() || 'kos',
         zzzs_code: fields.zzzsCode.trim() || null,
+        ...(fields.issuerId ? { issuer_id: fields.issuerId } : {}),
       });
       if (error) return { error: friendlyError(error) };
       await reload();
@@ -240,6 +246,7 @@ export function usePriceList() {
           vat_rate: fields.vatRate,
           unit: fields.unit.trim() || 'kos',
           zzzs_code: fields.zzzsCode.trim() || null,
+          ...(fields.issuerId ? { issuer_id: fields.issuerId } : {}),
           updated_at: new Date().toISOString(),
         })
         .eq('id', id);
@@ -302,7 +309,7 @@ export function usePriceList() {
   // until the practice fills it in (the row is highlighted until then). The
   // ZZZS code doubles as the practice's own šifra unless that šifra is taken.
   const addZzzsServices = useCallback(
-    async (items: ZzzsServiceToAdd[], categoryId: string | null): Promise<{ error?: string }> => {
+    async (items: ZzzsServiceToAdd[], categoryId: string | null, issuerId?: string | null): Promise<{ error?: string }> => {
       if (!practiceId) return { error: 'Ordinacija ni bila najdena — poskusite znova po ponovni prijavi.' };
       if (items.length === 0) return {};
       const takenCodes = new Set(services.map((s) => (s.code ?? '').toLowerCase()).filter(Boolean));
@@ -316,6 +323,7 @@ export function usePriceList() {
           vat_rate: 0,
           unit: 'kos',
           zzzs_code: item.zzzsCode,
+          ...(issuerId ? { issuer_id: issuerId } : {}),
         }))
       );
       if (insertError) return { error: friendlyError(insertError) };
@@ -329,7 +337,7 @@ export function usePriceList() {
   // in one go, then updates the matched ones (re-activating archived ones —
   // a service in the imported list is meant to be in use). Never deletes.
   const importServices = useCallback(
-    async (rows: ImportedService[]): Promise<{ error?: string; created?: number; updated?: number }> => {
+    async (rows: ImportedService[], issuerId?: string | null): Promise<{ error?: string; created?: number; updated?: number }> => {
       if (!practiceId) return { error: 'Ordinacija ni bila najdena — poskusite znova po ponovni prijavi.' };
       const categoryIdByName = new Map(categories.map((c) => [c.name.toLowerCase(), c.id]));
       const missing = [
@@ -360,6 +368,7 @@ export function usePriceList() {
             vat_rate: r.vatRate,
             unit: r.unit.trim() || 'kos',
             zzzs_code: r.zzzsCode.trim() || null,
+            ...(issuerId ? { issuer_id: issuerId } : {}),
           }))
         );
         if (insertError) {

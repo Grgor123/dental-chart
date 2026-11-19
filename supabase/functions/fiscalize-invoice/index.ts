@@ -20,6 +20,7 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { FURS_ENV } from '../_shared/furs/client.ts';
 import { computeZoi, fiscalizeInvoice, fursQrValue, type FursInvoiceInput, type FursVatRow } from '../_shared/furs/invoice.ts';
+import { issuerCredentials } from '../_shared/furs/credentials.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
@@ -36,11 +37,12 @@ function json(body: unknown, status = 200): Response {
 }
 
 const INVOICE_COLUMNS =
-  'id, practice_id, kind, status, payment_method, premise_code, device_code, sequence_number, issued_at, issued_by, total_eur, vat_breakdown, original_invoice_id, furs_status, furs_zoi, furs_operator_tax_number, furs_attempts';
+  'id, practice_id, issuer_id, kind, status, payment_method, premise_code, device_code, sequence_number, issued_at, issued_by, total_eur, vat_breakdown, original_invoice_id, furs_status, furs_zoi, furs_operator_tax_number, furs_attempts';
 
 type InvoiceRow = {
   id: string;
   practice_id: string;
+  issuer_id: string | null;
   kind: 'invoice' | 'credit_note';
   status: string;
   payment_method: string;
@@ -81,17 +83,28 @@ async function processInvoice(service: SupabaseClient, inv: InvoiceRow): Promise
   if (inv.payment_method !== 'cash' && inv.payment_method !== 'card') return { status: 'skipped', reason: 'not_cash_or_card' };
   if (inv.furs_status === 'confirmed') return { status: 'skipped', reason: 'already_confirmed' };
 
-  // FURS is on for a practice once its premise is registered in this environment.
-  const { data: premise } = await service
+  // FURS is on for an issuer once its premise is registered in this
+  // environment (migration 065: premises belong to an issuer — two issuers of
+  // one practice may both use "P1", and each has its own tax number).
+  let premiseQuery = service
     .from('furs_premises')
     .select('premise_code')
     .eq('practice_id', inv.practice_id)
     .eq('premise_code', inv.premise_code)
-    .eq('environment', FURS_ENV)
-    .maybeSingle();
+    .eq('environment', FURS_ENV);
+  if (inv.issuer_id) premiseQuery = premiseQuery.eq('issuer_id', inv.issuer_id);
+  const { data: premise } = await premiseQuery.maybeSingle();
   if (!premise) return { status: 'skipped', reason: 'premise_not_registered' };
 
-  const taxNumber = Number(Deno.env.get('FURS_TAX_NUMBER'));
+  // The issuer's own certificate (migration 066); the default issuer may
+  // still use the app-wide one.
+  const creds = await issuerCredentials(service, inv.issuer_id);
+  if (!creds) {
+    const error = 'Izdajatelj nima naloženega digitalnega potrdila FURS (Nastavitve → Izdajatelji → Davčno potrjevanje).';
+    await record(service, inv.id, { status: 'failed', error });
+    return { status: 'failed', error };
+  }
+  const taxNumber = creds.taxNumber;
   let operator = inv.furs_operator_tax_number;
   if (!operator && inv.issued_by) {
     const { data: profile } = await service.from('user_profiles').select('tax_number').eq('user_id', inv.issued_by).maybeSingle();
@@ -139,13 +152,13 @@ async function processInvoice(service: SupabaseClient, inv: InvoiceRow): Promise
 
   // The ZOI and QR value go onto the invoice before sending, so the printout
   // has them even if FURS doesn't answer.
-  const zoi = input.zoi ?? (await computeZoi(input));
+  const zoi = input.zoi ?? (await computeZoi(input, creds));
   input.zoi = zoi;
   const qr = fursQrValue(zoi, taxNumber, issuedAt);
   if (!inv.furs_zoi) await record(service, inv.id, { status: 'pending', zoi, qr, operator });
 
   try {
-    const result = await fiscalizeInvoice(input);
+    const result = await fiscalizeInvoice(input, creds);
     if (result.ok && result.eor) {
       await record(service, inv.id, { status: 'confirmed', eor: result.eor, error: null });
       return { status: 'confirmed', eor: result.eor, zoi };

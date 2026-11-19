@@ -28,6 +28,8 @@ interface InvoiceEmailDialogProps {
   previewHtml: string;
   /** Builds the PDF (base64) from the invoice's pages. */
   makePdf: () => Promise<string>;
+  /** The bill's other invoices (migration 067), attached to the same email. */
+  extraAttachments?: { invoiceId: string; filename: string; previewHtml: string; makePdf: () => Promise<string> }[];
   onSend: (input: SendInvoiceEmailInput) => Promise<SendInvoiceEmailResult>;
   onClose: () => void;
 }
@@ -38,6 +40,8 @@ export function InvoiceEmailDialog(props: InvoiceEmailDialogProps) {
   const [recipients, setRecipients] = useState<string[]>(props.initialRecipients);
   const [draftRecipient, setDraftRecipient] = useState('');
   const [subject, setSubject] = useState(props.initialSubject);
+  // Which attachment the preview on the right shows (0 = this invoice).
+  const [shownAttachment, setShownAttachment] = useState(0);
   const [message, setMessage] = useState(props.initialMessage);
   const [phase, setPhase] = useState<'edit' | 'pdf' | 'sending' | 'done'>('edit');
   const [error, setError] = useState<string | null>(null);
@@ -94,8 +98,20 @@ export function InvoiceEmailDialog(props: InvoiceEmailDialogProps) {
     try {
       setPhase('pdf');
       const pdfBase64 = await props.makePdf();
+      const extraAttachments = [];
+      for (const extra of props.extraAttachments ?? []) {
+        extraAttachments.push({ invoiceId: extra.invoiceId, filename: extra.filename, pdfBase64: await extra.makePdf() });
+      }
       setPhase('sending');
-      const result = await props.onSend({ to, subject: subject.trim(), heading: props.heading, message, pdfBase64, filename: props.filename });
+      const result = await props.onSend({
+        to,
+        subject: subject.trim(),
+        heading: props.heading,
+        message,
+        pdfBase64,
+        filename: props.filename,
+        ...(extraAttachments.length ? { extraAttachments } : {}),
+      });
       if (result.error) {
         setError(result.error);
         setPhase('edit');
@@ -202,9 +218,20 @@ export function InvoiceEmailDialog(props: InvoiceEmailDialogProps) {
               <p className="-mt-1 text-xs text-[var(--muted,#6f7c79)]">
                 Spremembe veljajo samo za to sporočilo. Privzeto besedilo urejate v E-pošta → {props.templateLabel}.
               </p>
-              <div className="flex items-center gap-2 text-sm text-[var(--ink,#1c2624)]">
-                <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Priponka:</span>
-                <span className="rounded border border-[var(--line,#ccd6d4)] px-2 py-0.5">📎 {props.filename}</span>
+              <div className="flex flex-wrap items-center gap-2 text-sm text-[var(--ink,#1c2624)]">
+                <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">{props.extraAttachments?.length ? 'Priponke:' : 'Priponka:'}</span>
+                {[{ filename: props.filename }, ...(props.extraAttachments ?? [])].map((a, i) => (
+                  <button
+                    key={a.filename}
+                    type="button"
+                    onClick={() => setShownAttachment(i)}
+                    className={`rounded border px-2 py-0.5 ${
+                      shownAttachment === i ? 'border-[var(--accent,#2e6e62)] bg-[#eaf4f1]' : 'border-[var(--line,#ccd6d4)]'
+                    }`}
+                  >
+                    📎 {a.filename}
+                  </button>
+                ))}
               </div>
               {error && <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>}
               <div className="flex gap-2">
@@ -230,10 +257,14 @@ export function InvoiceEmailDialog(props: InvoiceEmailDialogProps) {
         </div>
 
         <div className="flex min-w-0 flex-col gap-2">
-          <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Priponka — {props.filename}</span>
+          <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">
+            Priponka — {shownAttachment === 0 ? props.filename : props.extraAttachments?.[shownAttachment - 1]?.filename}
+            {props.extraAttachments?.length ? ' (klik na priponko levo jo prikaže)' : ''}
+          </span>
           <iframe
+            key={shownAttachment}
             title="Predogled priponke"
-            srcDoc={props.previewHtml}
+            srcDoc={shownAttachment === 0 ? props.previewHtml : (props.extraAttachments?.[shownAttachment - 1]?.previewHtml ?? '')}
             // No sandbox on purpose: a sandboxed (cross-origin) frame runs in its
             // own process, and Chrome then sometimes doesn't repaint it after a tab
             // switch — the preview stayed grey until something forced a redraw. The

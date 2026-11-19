@@ -143,6 +143,17 @@ src/
       AuditLogSection.tsx      # Nastavitve → Revizijska sled (owners) —
                                 # see "Signed visits and audit log"
       ConsentTemplatesSection.tsx # Nastavitve → Soglasja: consent library
+      IssuersSection.tsx       # Nastavitve → Izdajatelji: issuers, payment
+                                # methods, FURS per issuer, shared Tiskanje —
+                                # see "Izdajatelji" below
+      MaterialsSection.tsx     # Nastavitve → Materiali: Zaloga / Sledljivost /
+                                # Izdelki — see "Material stock and MDR" below
+    materials/
+      ScanParts.tsx            # Scan field (scanner + camera), confirmation
+                                # card (new product, FEFO, expired, room)
+      StockPanel.tsx           # Zaloga: Prevzem, Odpiranje, stock lists, settings
+      MaterialsPanel.tsx       # Patient record → Materiali tab (MDR)
+      CameraScanner.tsx        # zxing camera scanning
     consents/
       PatientConsentsPanel.tsx # Patient record → Frame 3 → Soglasja tab
       SignConsentModal.tsx     # "Podpis soglasja": explained + QR / email
@@ -235,8 +246,12 @@ src/
                                 # email-template-preview Edge Function — see
                                 # "Email templates (E-pošta)" below
     usePriceList.ts             # Price-list services + categories CRUD
-    useInvoiceSettings.ts       # Issuer details for invoices (one row per
-                                # practice) — see "Invoicing" below
+    useInvoiceSettings.ts       # The practice's invoice_settings row (print
+                                # settings; mirror of the default issuer)
+    useIssuers.ts               # Izdajatelji: details, payment methods, ZZZS
+                                # switch, default — see "Izdajatelji" below
+    useMaterials.ts             # Material catalogue, stock, MDR usages,
+                                # expiry alerts — see "Material stock and MDR"
     useInvoices.ts              # Invoice list + one invoice (draft edit,
                                 # issue, storno, mark paid, send by email)
     useHealthQuestionnaire.ts   # One patient's health questionnaires: latest
@@ -288,6 +303,8 @@ src/
     invoicePdf.ts               # Invoice → PDF in the browser (html2canvas +
                                 # jsPDF) for emailing
     upnQr.ts                    # UPN QR payload → inline SVG (qrcode)
+    udi.ts                      # UDI parser: full GS1 AI table, HIBC 2.6,
+                                # Digital Link — see "Material stock and MDR"
     chartBilling.ts             # Billable chart marks, ZZZS code → mark
                                 # auto-links, detectChartWork() (what changed
                                 # in a visit) — see "ZZZS šifrant" below
@@ -539,7 +556,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`062_patient_dentition.sql` — all confirmed run (016–019 are the
+`067_split_bill.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -559,9 +576,11 @@ confirmations and the reply address, see "Reminder confirmation" under
 "Signed visits and audit log"; 058–060 informed consents, see "Informed
 consents (Soglasja)" — 059's signing tablets were removed again by 060; 061 treatment plans /
 predračun, see "Treatment plans and predračun"; 062 milk teeth, see
-"Milk teeth and mixed dentition"). `supabase/schema.sql`
+"Milk teeth and mixed dentition"; 063–064 material stock and MDR
+traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
+and one bill → several invoices, see "Izdajatelji"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(062 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(067 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3427,6 +3446,125 @@ migration 062 run. Roadmap item 2. Monika treats children.
 - **Voice entry** accepts 51–85 ("zob 54 karies").
 - **Not done**: a timeline of eruption dates; ToothDetailPanel switching.
 
+### Material stock and MDR traceability (Materiali)
+
+**Status: built and tested by Gregor on localhost (2026-11-19)** — migrations
+063–064 run (064 is the catch-up for a database that ran the first version
+of 063; a new project gets both through `schema.sql`), `send-material-expiry`
+deployed. Roadmap item 3 (MDR part). Gregor's choices: every package is
+scanned in on delivery and scanned again when opened; stock is common to
+the clinic; MDR tracking can be switched off.
+
+- **Scanning** (`lib/udi.ts`, `components/materials/ScanParts.tsx`): handheld
+  scanner (keyboard input + Enter), phone/tablet camera (zxing), or pasting
+  a code (submitted at once; "Dodaj" button). Reads every GS1 Application
+  Identifier (full table; an unknown AI is kept, never stops the reader;
+  missing GS separators are found by checking that the rest reads; a space
+  in a GS1 code = the lost separator), the printed "(01)…(17)…" form, GS1
+  Digital Link QR URLs, and HIBC 2.6 (all date formats, $$+ serial,
+  quantity, /S /14D /16D /Q, mod-43 check character). A code that fails a
+  check is accepted with a "compare with the package" note; only codes that
+  can't name a product (SSCC pallet label, "+$" secondary HIBC label) are
+  refused. The full raw code is stored with every package and use; screens
+  show only product, LOT, SN, expiry (Gregor: no extra fields displayed).
+- **Catalogue** (`material_products`): named once, on first scan. Flags:
+  **Sledi podatkom MDR** (on by default — Gregor) and single use (implant,
+  bone graft …: used up when recorded on a patient). Nastavitve → Materiali →
+  Izdelki edits them; the list reloads whenever the tab opens.
+- **Stock** (`material_items`, one row per package; Nastavitve → Materiali →
+  Zaloga): **Prevzem** (scan, count), **Odpiranje** (scan → it becomes the
+  current lot of that product in the chosen ordinacija; the previously open
+  one there is closed as used up — `open_material_item()`), lists of open
+  packages per room and of the stock by product/LOT/expiry. With several
+  ordinacije every opening asks where the package is used, preselecting the
+  user's own room (Nastavitve → Ekipa: login linked to a team member with a
+  room). **FEFO**: opening (or recording) a package while the same product
+  with a shorter shelf life is in stock warns; expired packages warn in red.
+- **Expiry warnings** (`material_settings`, `send-material-expiry`, hourly cron
+  gated to 07:00 Ljubljana): an email per practice for packages entering the
+  warning period and for expired ones, each package reported once per stage;
+  "Pošlji obvestilo zdaj"; a banner on the patient list.
+- **MDR switch** (Nastavitve → Materiali → Zaloga → Nastavitve, owners): off
+  hides the patient Materiali tab, Sledljivost and the MDR columns; stock,
+  FEFO and expiry warnings keep working.
+- **Patient record → Materiali tab** (`MaterialsPanel.tsx`): open MDR packages
+  in the visit's ordinacija, one click records one for the teeth selected on
+  the chart; scanning opens + records. Recorded on `material_usages` (visit,
+  teeth, package), locked once the visit is signed; shown on the chart
+  printout and (ticked automatically, changeable) on the invoice.
+- **Sledljivost (odpoklic)**: search by product/LOT → every patient who got
+  it, plus the packages still in stock or open (Zavrzi).
+- **Tenant isolation**: section 4w.
+- **Not built (proposed by Claude, agreed by Gregor)**: a separate
+  **Skladišče** menu (Zaloga · Prevzem · Odpiranje · Artikli · Promet ·
+  Sledljivost) moving stock out of Nastavitve, plus items **for sale**
+  (sale price, VAT, issuer, EAN) and a quick **Prodaja** screen — plan phases
+  3–4 under "Izdajatelji".
+
+### Izdajatelji (issuers) — several legal entities in one practice
+
+**Status: built and tested by Gregor on localhost (2026-11-19)** — migrations
+065–067 run; `fiscalize-invoice`, `furs-register-premise`, `furs-certificate`
+(new), `send-invoice-email` deployed. Why (Gregor): Monika's s.p. isn't VAT
+registered and can't sell products, so oral-care products are sold by a
+separate zavod ("Zavod Zobna skrb", invoiced in Čebelica until now). The app
+supports both one company doing everything and several companies sharing the
+work; a practice with one issuer sees no difference.
+
+- **Issuers** (`issuers`, Nastavitve → **Izdajatelji**, owners edit): own
+  details, logo, contact, IBAN, texts, **Načini plačila** (which of cash /
+  card / transfer it accepts + the default; all three allowed by default —
+  Gregor), invoice numbering (`issuer_invoice_sequences` — two issuers may
+  both be P1-B1-1), price-list items (`services.issuer_id`), FURS. One is the
+  default (new invoices and items start with it; `set_default_issuer()`);
+  archived, never deleted. The old `invoice_settings` row is kept in sync
+  with the default issuer both ways (triggers) for older app versions, and
+  still holds the practice-wide print settings and ZZZS flag.
+- **Form**: every issuer — and "+ Dodaj izdajatelja" — has the same sections
+  in the same order (short name, logo, issuer, contact, payment + methods,
+  texts, FURS); Tiskanje is one shared section below. Nothing saves until
+  **"Shrani podatke"** (new: "Dodaj izdajatelja"); unsaved changes are asked
+  about before switching issuer or leaving (Gregor's requests).
+- **FURS per issuer** (migration 066): Davčno potrjevanje = 1. **Digitalno
+  potrdilo** — upload the .p12 + password (`furs-certificate`: opened with
+  node-forge, certificate + PKCS#8 key stored in Vault through
+  `set_issuer_furs_certificate()`, password never stored; subject/issuer in
+  RFC 2253 exactly as openssl prints them; the tax number (OU) must match the
+  issuer's in production, only a warning on the test environment), 2.
+  **Poslovni prostor** registration per issuer (`furs_premises` keyed by
+  issuer + code). `fiscalize-invoice` signs with the invoice's issuer's
+  certificate (`_shared/furs/credentials.ts`). Testing: the zavod uses the
+  FURS test certificate too (re-exported with a new password from
+  `~/Documents/furs-test/cert.pem` + `key.pem` as `furs-test-novo.p12`).
+- **Cenik**: pills "Vsi izdajatelji" (Izdajatelj column) / one per issuer
+  (only its items). Import (CSV/Excel), "+ Nova postavka" and the ZZZS
+  šifrant work per issuer; **the ZZZS switch is per issuer**
+  (`issuers.use_zzzs_sifrant` — it's for dental services; the practice flag
+  = "any issuer", still used by chart → invoice links).
+- **One bill, several invoices** (migration 067, `issue_bill()`): a draft may
+  hold items of several issuers (item search lists the draft issuer's items,
+  then "Drugi izdajatelji — ob izdaji nastane ločen račun"; such lines carry
+  a small issuer tag). A box under the totals shows the invoices that will be
+  created, each with its total and payment method (from that issuer's
+  accepted methods). "Izdaj" issues one invoice per issuer (own number, own
+  FURS confirmation), linked by `invoices.bill_id`. The invoice page treats
+  the bill as one: **preview tabs** per invoice next to "Predogled (A4)"
+  (aligned with the title; the A4 sheet is scaled to fit the frame, so a
+  one-page invoice needs no scrollbar), **printing** prints all of them one
+  after another, **email** attaches all (each checked by the function to be
+  an issued invoice of the same bill; logged on each). Storno per invoice.
+- **Računi**: issuer choice for "+ Nov račun", issuer filter and column,
+  totals per issuer.
+- **Tenant isolation**: section 4x (issuers, numbering, certificates and the
+  Vault functions, `issue_bill`).
+- **Plan, remaining phases** (agreed 2026-11-19): 3. Skladišče menu + items
+  for sale (stock per issuer, FEFO on sale); 4. Prodaja — quick sale without
+  a patient (scan → price → payment → FURS receipt); 6. reports/export per
+  issuer. **Decided, not built**: invoices of a product-selling issuer
+  without the buyer's name (GDPR between separate entities — Gregor: "without
+  name"); printing a split bill on one sheet. **Before production**: each
+  issuer's real FURS certificate from eDavki + premise registration.
+
 ### Chart printout (A4)
 
 **Status: built, confirmed by Gregor (2026-10-08).** A printer icon right
@@ -4606,10 +4744,12 @@ environment (2026-10-08)** — premise registered, cash invoice confirmed
   `FURS_SOFTWARE_SUPPLIER_TAX_NUMBER`, `FURS_ENV` (`test`/`production`).
   The test certificate ("TESTNO PODJETJE 2291", tax number 10713450) and its
   converted PEMs live in `~/Documents/furs-test/`, outside the repo.
-- **One certificate for the whole app for now** (Gregor's choice) — fine
-  while only Monika's practice issues fiscal invoices. **Before a second
-  practice does, certificates must become per-practice** (stored securely
-  per practice, e.g. Vault), together with per-practice FURS tax numbers.
+- **Certificates are per issuer since migration 066** (see "Izdajatelji"):
+  each issuer uploads its own .p12; certificate + key go to Supabase Vault.
+  The app-wide certificate in the secrets above is only the fallback for a
+  practice's DEFAULT issuer (Monika's s.p. still uses it); any other issuer
+  without its own certificate is never confirmed under someone else's tax
+  number.
 - **Which invoices**: **cash and card only** (bank transfer is exempt by
   law — Gregor's choice), plus their credit notes; and only once the
   practice's premise is registered (`furs_premises` row) — before that,
@@ -5820,7 +5960,9 @@ Gregor before starting each item.
    one-dentist paper-records version exists in
    `C:\Users\Uporabnik\Documents\MDR UDI Traceability` (Telegram bot → n8n →
    Google Sheet; `parser.js` is the tested GS1/HIBC parser to reuse) — this
-   one is built in the app, per practice, at clinic scale.
+   one is built in the app, per practice, at clinic scale. **Materials, stock
+   and MDR traceability built 2026-11-19** (see "Material stock and MDR");
+   signed visits came earlier (item 1).
 4. **Treatment plans and predračun** (spec 2.4) — from the chart's planned
    findings, priced from Cenik, alternative plans, patient acceptance,
    unscheduled-accepted-treatment worklist. **Built 2026-11-13** (see
@@ -5846,7 +5988,13 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-18 (Milk teeth — 51–85 drawn from Gray's Anatomy,
+*Last updated: 2026-11-19 (Material stock and MDR traceability — UDI
+scanning, FEFO, expiry emails, MDR switch — migrations 063–064; Izdajatelji —
+several legal entities per practice, payment methods, FURS certificate and
+premise per issuer, Cenik per issuer, one bill → one invoice per issuer —
+migrations 065–067. See "Material stock and MDR" and "Izdajatelji".)*
+
+*Previous entry: 2026-11-18 (Milk teeth — 51–85 drawn from Gray's Anatomy,
 "Zobovje: Stalno / Mlečno", "Zobovje — menjava zob" for replacing milk teeth
 and erupting 6–8, unerupted teeth as a light-grey tloris square — migration
 062. See "Milk teeth and mixed dentition".)*

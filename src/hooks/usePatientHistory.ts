@@ -25,6 +25,8 @@ export interface PatientHistoryEntry {
   addenda: VisitAddendum[];
   /** One line per touched tooth's own finding, already prefixed with which tooth it's about (e.g. "Zob 21: Cel zob: Abrazija"). */
   items: string[];
+  /** Materials/devices recorded in the visit (migration 063), one line each. */
+  materials: string[];
 }
 
 interface VisitRow {
@@ -51,7 +53,7 @@ export function usePatientHistory(patientId: string) {
     setError(null);
 
     async function load() {
-      const [visitsResult, recordsResult] = await Promise.all([
+      const [visitsResult, recordsResult, materialsResult] = await Promise.all([
         supabase
           .from('visits')
           .select('id, date, closed_at, notes, signed_at, signed_by_name')
@@ -62,6 +64,11 @@ export function usePatientHistory(patientId: string) {
           .from('tooth_records')
           .select('visit_id, tooth_id, surfaces, post, endo, notes, visits!inner(patient_id)')
           .eq('visits.patient_id', patientId),
+        supabase
+          .from('material_usages')
+          .select('visit_id, product_name, product_code, lot, serial, teeth')
+          .eq('patient_id', patientId)
+          .order('created_at', { ascending: true }),
       ]);
       if (cancelled) return;
       const fetchError = visitsResult.error ?? recordsResult.error;
@@ -100,6 +107,22 @@ export function usePatientHistory(patientId: string) {
         for (const line of lines) list.push(`Zob ${fdi}: ${line}`);
         itemsByVisit.set(row.visit_id as string, list);
       }
+      // Before migration 063 the table doesn't exist: no materials.
+      const materialsByVisit = new Map<string, string[]>();
+      for (const m of materialsResult.error ? [] : (materialsResult.data ?? [])) {
+        const teeth = (m.teeth as string[] | null) ?? [];
+        const line = [
+          `Material: ${m.product_name || `neznan izdelek (${m.product_code})`}`,
+          teeth.length ? `zob ${teeth.join(', ')}` : null,
+          m.lot ? `LOT ${m.lot}` : null,
+          m.serial ? `SN ${m.serial}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const list = materialsByVisit.get(m.visit_id as string) ?? [];
+        list.push(line);
+        materialsByVisit.set(m.visit_id as string, list);
+      }
       const addendaByVisit = new Map<string, VisitAddendum[]>();
       for (const a of addendaRows ?? []) {
         const list = addendaByVisit.get(a.visit_id as string) ?? [];
@@ -118,9 +141,10 @@ export function usePatientHistory(patientId: string) {
             signedByName: v.signed_by_name,
             addenda: addendaByVisit.get(v.id) ?? [],
             items: (itemsByVisit.get(v.id) ?? []).sort(),
+            materials: materialsByVisit.get(v.id) ?? [],
           }))
           // A visit opened and left without any entry isn't history.
-          .filter((e) => e.items.length > 0 || e.note || e.signedAt)
+          .filter((e) => e.items.length > 0 || e.materials.length > 0 || e.note || e.signedAt)
       );
       setLoading(false);
     }

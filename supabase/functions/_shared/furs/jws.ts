@@ -2,15 +2,10 @@
 // JWS signed RS256 with the certificate's private key. FURS's own answer comes
 // back the same way. Its header names the signing certificate:
 //   { "alg": "RS256", "subject_name": ..., "issuer_name": ..., "serial": <decimal> }
-// Secrets: FURS_KEY_PEM_B64 (see client.ts), FURS_CERT_SUBJECT /
-// FURS_CERT_ISSUER (RFC 2253, `openssl x509 -noout -subject -issuer
-// -nameopt RFC2253`) and FURS_CERT_SERIAL (the serial in decimal).
+// The key, subject/issuer (RFC 2253) and decimal serial come from the
+// issuer's certificate (credentials.ts).
 
-function requireEnv(name: string): string {
-  const value = Deno.env.get(name);
-  if (!value) throw new Error(`Missing secret ${name}`);
-  return value;
-}
+import type { FursCredentials } from './credentials.ts';
 
 function base64UrlFromBytes(bytes: Uint8Array): string {
   let binary = '';
@@ -28,35 +23,36 @@ function bytesFromBase64Url(value: string): Uint8Array {
   return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }
 
-let signingKey: Promise<CryptoKey> | null = null;
+const signingKeys = new Map<string, Promise<CryptoKey>>();
 
-function privateKey(): Promise<CryptoKey> {
-  signingKey ??= (() => {
-    const pem = atob(requireEnv('FURS_KEY_PEM_B64'));
-    const match = pem.match(/-----BEGIN PRIVATE KEY-----([\s\S]+?)-----END PRIVATE KEY-----/);
-    if (!match) throw new Error('FURS_KEY_PEM_B64 is not a PKCS#8 private key');
+function privateKey(creds: FursCredentials): Promise<CryptoKey> {
+  let key = signingKeys.get(creds.keyPem);
+  if (!key) {
+    const match = creds.keyPem.match(/-----BEGIN PRIVATE KEY-----([\s\S]+?)-----END PRIVATE KEY-----/);
+    if (!match) throw new Error('The FURS key is not a PKCS#8 private key');
     const der = Uint8Array.from(atob(match[1].replace(/\s+/g, '')), (c) => c.charCodeAt(0));
-    return crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
-  })();
-  return signingKey;
+    key = crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+    signingKeys.set(creds.keyPem, key);
+  }
+  return key;
 }
 
 /** RSA-SHA256 signature of arbitrary bytes with the FURS key (also used for the ZOI). */
-export async function rsaSha256Sign(data: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', await privateKey(), data));
+export async function rsaSha256Sign(data: Uint8Array, creds: FursCredentials): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', await privateKey(creds), data));
 }
 
 /** Compact JWS of `payload`, signed with the FURS certificate's key. */
-export async function signFursJws(payload: unknown): Promise<string> {
+export async function signFursJws(payload: unknown, creds: FursCredentials): Promise<string> {
   // Written by hand: the serial is far beyond Number.MAX_SAFE_INTEGER, so it
   // can't go through JSON.stringify as a number without losing digits.
-  const serial = requireEnv('FURS_CERT_SERIAL');
-  if (!/^\d+$/.test(serial)) throw new Error('FURS_CERT_SERIAL must be the decimal serial');
+  const serial = creds.serial;
+  if (!/^\d+$/.test(serial)) throw new Error('The FURS certificate serial must be decimal');
   const header =
-    `{"alg":"RS256","subject_name":${JSON.stringify(requireEnv('FURS_CERT_SUBJECT'))},` +
-    `"issuer_name":${JSON.stringify(requireEnv('FURS_CERT_ISSUER'))},"serial":${serial}}`;
+    `{"alg":"RS256","subject_name":${JSON.stringify(creds.subject)},` +
+    `"issuer_name":${JSON.stringify(creds.issuer)},"serial":${serial}}`;
   const signingInput = `${base64UrlFromText(header)}.${base64UrlFromText(JSON.stringify(payload))}`;
-  const signature = await rsaSha256Sign(new TextEncoder().encode(signingInput));
+  const signature = await rsaSha256Sign(new TextEncoder().encode(signingInput), creds);
   return `${signingInput}.${base64UrlFromBytes(signature)}`;
 }
 

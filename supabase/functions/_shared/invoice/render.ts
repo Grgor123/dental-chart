@@ -62,6 +62,18 @@ export interface InvoiceDocumentLine extends CalcLine {
   toothFdi: string | null;
 }
 
+/** A material/medical device used (MDR traceability, migration 063). */
+export interface InvoiceDocumentMaterial {
+  name: string;
+  /** UDI-DI: GS1 GTIN or HIBC product code. */
+  code: string;
+  lot: string | null;
+  serial: string | null;
+  /** YYYY-MM-DD */
+  expiry: string | null;
+  teeth: string[];
+}
+
 export interface InvoiceDocument {
   status: 'draft' | 'issued';
   kind: 'invoice' | 'credit_note';
@@ -83,6 +95,8 @@ export interface InvoiceDocument {
   /** FURS davčno potrjevanje (migration 032), on a cash/card invoice sent to
       FURS: ZOI always, EOR once FURS confirmed it. */
   fiscal?: { zoi: string; eor: string | null } | null;
+  /** Materials and medical devices used, listed under the notes. */
+  materials?: InvoiceDocumentMaterial[] | null;
 }
 
 export type PrintFormat = { format: 'a4' } | { format: 'receipt'; widthMm: 58 | 80 };
@@ -394,7 +408,10 @@ function renderA4(doc: InvoiceDocument, extras: RenderExtras): string {
       screenCss.textContent = '@media screen { html, body { background: #e9eeed !important; } .pagedjs_pages { padding: 16px 0; } .pagedjs_page { background: #fff; margin: 0 auto 24px; box-shadow: 0 1px 6px rgba(0,0,0,.3); } }';
       document.head.appendChild(screenCss);
       var first = document.querySelector('.pagedjs_page');
-      if (first) { document.body.style.zoom = String(Math.min(1, (window.innerWidth - 32) / first.getBoundingClientRect().width)); }
+      // Fit a whole sheet in the frame — width and height, including the grey
+      // desk around it (16px above, 24px gap + 16px below) — so a one-page
+      // invoice is seen without any scrollbar; a longer one scrolls page by page.
+      if (first) { var r = first.getBoundingClientRect(); document.body.style.zoom = String(Math.min(1, (window.innerWidth - 32) / r.width, (window.innerHeight - 2) / (r.height + 56))); }
       report('ready');`
       }
     }
@@ -493,6 +510,11 @@ function renderA4(doc: InvoiceDocument, extras: RenderExtras): string {
   .grand td { font-size: 12pt; font-weight: bold; border-top: 1.5px solid #1c2624; padding-top: 1.5mm !important; }
   .notes { margin-top: 8mm; font-size: 8.5pt; break-inside: avoid; }
   .notes p { margin: 1mm 0; }
+  .materials { margin-top: 6mm; font-size: 8pt; }
+  .materials .mtitle { font-weight: bold; margin-bottom: 1mm; break-after: avoid; }
+  .materials .mrow { display: grid; grid-template-columns: minmax(0, 1fr) 16mm 32mm 26mm 22mm 20mm; border-bottom: 1px solid #ccd6d4; break-inside: avoid; }
+  .materials .mrow > div { padding: 0.8mm 1mm; min-width: 0; overflow-wrap: anywhere; }
+  .materials .mrow.mhead { font-size: 7pt; font-weight: bold; color: #45524f; border-bottom: 1px solid #1c2624; }
   .fiscal { margin-top: 6mm; display: flex; justify-content: space-between; align-items: flex-end; gap: 6mm; font-size: 8pt; break-inside: avoid; }
   .fiscal-text { font-family: 'Courier New', monospace; line-height: 1.5; word-break: break-all; }
   .fiscal-qr { width: 25mm; }
@@ -534,6 +556,7 @@ ${paged ? `<script>${pagedConfig}</script><script>${extras.pagedScript!.replace(
     ${notes.map((n) => `<p>${esc(n)}</p>`).join('')}
     ${doc.note ? `<p>${esc(doc.note)}</p>` : ''}
   </div>
+  ${materialsBlockA4(doc)}
   ${
     isTransferInvoice(doc) && extras.upnQrSvg
       ? `<div class="qr-row"><div class="qr">${extras.upnQrSvg}<div class="qr-label">UPN QR</div></div></div>`
@@ -543,6 +566,32 @@ ${paged ? `<script>${pagedConfig}</script><script>${extras.pagedScript!.replace(
 </div>
 ${paged ? `<script>${pagedRun}</script>` : ''}
 </body></html>`;
+}
+
+// ---- Materials (MDR) --------------------------------------------------------------
+// Only rendered when there are materials — same reason as the fiscal block
+// below (an empty block could spill onto a blank page).
+
+function materialsBlockA4(doc: InvoiceDocument): string {
+  const materials = doc.materials ?? [];
+  if (!materials.length) return '';
+  const row = (cells: string[], cls = '') => `<div class="mrow${cls}">${cells.map((c) => `<div>${c}</div>`).join('')}</div>`;
+  return `<div class="materials">
+    <div class="mtitle">Uporabljeni materiali in medicinski pripomočki</div>
+    ${row(['Izdelek', 'Zob', 'UDI-DI', 'LOT', 'SN', 'Rok upor.'], ' mhead')}
+    ${materials
+      .map((m) =>
+        row([
+          esc(m.name),
+          esc(m.teeth.join(', ')),
+          esc(m.code),
+          esc(m.lot ?? ''),
+          esc(m.serial ?? ''),
+          m.expiry ? esc(formatDate(m.expiry)) : '',
+        ])
+      )
+      .join('')}
+  </div>`;
 }
 
 // ---- FURS fiscal data ------------------------------------------------------------
@@ -645,6 +694,16 @@ function renderReceipt(doc: InvoiceDocument, widthMm: 58 | 80, extras: RenderExt
   }
   ${notes.map((n) => `<p>${esc(n)}</p>`).join('')}
   ${doc.note ? `<p>${esc(doc.note)}</p>` : ''}
+  ${
+    doc.materials?.length
+      ? `<hr><p><strong>Uporabljeni materiali:</strong></p>${doc.materials
+          .map(
+            (m) =>
+              `<p>${esc(m.name)}${m.teeth.length ? ` (zob ${esc(m.teeth.join(', '))})` : ''}<br><span class="muted">UDI-DI ${esc(m.code)}${m.lot ? `, LOT ${esc(m.lot)}` : ''}${m.serial ? `, SN ${esc(m.serial)}` : ''}${m.expiry ? `, rok ${esc(formatDate(m.expiry))}` : ''}</span></p>`
+          )
+          .join('')}`
+      : ''
+  }
   ${fiscalLines(doc).length ? `<hr>${fiscalLines(doc).map((l) => `<p class="fiscal">${esc(l)}</p>`).join('')}${extras.fursQrSvg ? `<div class="qr">${extras.fursQrSvg}</div>` : ''}` : ''}
   ${issuer.footerNote.trim() ? `<hr><p class="center">${footerHtml(issuer.footerNote)}</p>` : ''}
 </div></body></html>`;

@@ -6,6 +6,7 @@ import { INVOICE_STATE_META, invoiceState, useInvoiceList, type InvoiceState, ty
 import { PAYMENT_METHOD_LABELS, formatDate, formatDateTime, formatEur } from '../../supabase/functions/_shared/invoice/render';
 import { useUnbilledWork } from '../hooks/useChartBilling';
 import { chartLinkLabel } from '../lib/chartBilling';
+import { issuerLabel, useIssuers } from '../hooks/useIssuers';
 
 // "Računi" — every invoice of the practice (supabase/migrations/
 // 023_add_invoicing.sql): filter by date and state, search by patient or
@@ -59,6 +60,12 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
   const [newOpen, setNewOpen] = useState(false);
   const [patientQuery, setPatientQuery] = useState('');
   const [newError, setNewError] = useState<string | null>(null);
+  // Izdajatelji (migration 065): shown only when the practice has more than one.
+  const issuersHook = useIssuers();
+  const multiIssuer = issuersHook.issuers.length > 1;
+  const [newIssuerId, setNewIssuerId] = useState<string | null>(null);
+  const [issuerFilter, setIssuerFilter] = useState<string>('all');
+  const issuerNameById = useMemo(() => new Map(issuersHook.issuers.map((i) => [i.id, issuerLabel(i)])), [issuersHook.issuers]);
 
   const patientMatches = useMemo(() => {
     const q = patientQuery.trim().toLowerCase();
@@ -81,7 +88,7 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
 
   async function startInvoice(patientId: string | null) {
     setNewError(null);
-    const result = await createDraft(patientId, null);
+    const result = await createDraft(patientId, null, newIssuerId ?? issuersHook.defaultIssuer?.id ?? null);
     if (result.error || !result.id) {
       setNewError(result.error ?? 'Računa ni bilo mogoče ustvariti.');
       return;
@@ -105,9 +112,10 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
       if (from && day < from) return false;
       if (to && day > to) return false;
       if (q && !inv.patientName.toLowerCase().includes(q) && !(inv.number ?? '').toLowerCase().includes(q)) return false;
+      if (issuerFilter !== 'all' && inv.issuerId !== issuerFilter) return false;
       return true;
     });
-  }, [invoices, stateFilter, from, to, query]);
+  }, [invoices, stateFilter, from, to, query, issuerFilter]);
 
   // Drafts aren't invoices yet, so they never count towards the sum; credit
   // notes are negative, so a cancelled invoice and its storno net to zero.
@@ -122,6 +130,16 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
   }, [unbilled.visits, from, to, query, patientNameById]);
 
   const issuedSum = shown.filter((inv) => inv.status === 'issued').reduce((sum, inv) => sum + inv.totalEur, 0);
+  // The same sum split by issuer (several issuers, no issuer filter).
+  const issuedSumByIssuer = useMemo(() => {
+    const sums = new Map<string, number>();
+    for (const inv of shown) {
+      if (inv.status !== 'issued' || !inv.issuerId) continue;
+      sums.set(inv.issuerId, (sums.get(inv.issuerId) ?? 0) + inv.totalEur);
+    }
+    return [...sums.entries()].map(([id, sum]) => ({ id, name: issuerNameById.get(id) ?? '—', sum }));
+  }, [shown, issuerNameById]);
+  const columns = multiIssuer ? 7 : 6;
 
   return (
     <>
@@ -149,6 +167,22 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
             </button>
             {newOpen && (
               <div className="absolute right-0 top-full z-20 mt-2 flex w-[340px] flex-col gap-2 rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-3 shadow-lg">
+                {issuersHook.active.length > 1 && (
+                  <label className="flex flex-col gap-1 text-xs font-semibold text-[var(--ink-soft,#45524f)]">
+                    Izdajatelj
+                    <select
+                      value={newIssuerId ?? issuersHook.defaultIssuer?.id ?? ''}
+                      onChange={(e) => setNewIssuerId(e.target.value)}
+                      className="rounded border border-[var(--line,#ccd6d4)] px-3 py-2 text-sm font-normal text-[var(--ink,#1c2624)]"
+                    >
+                      {issuersHook.active.map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {issuerLabel(i)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Pacient</span>
                 <input
                   autoFocus
@@ -218,6 +252,23 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
             Do
             <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="rounded border border-[var(--line,#ccd6d4)] px-2 py-1.5 text-sm font-normal" />
           </label>
+          {multiIssuer && stateFilter !== 'unbilled' && (
+            <label className="flex flex-col gap-1 text-xs font-semibold text-[var(--ink-soft,#45524f)]">
+              Izdajatelj
+              <select
+                value={issuerFilter}
+                onChange={(e) => setIssuerFilter(e.target.value)}
+                className="rounded border border-[var(--line,#ccd6d4)] px-2 py-1.5 text-sm font-normal text-[var(--ink,#1c2624)]"
+              >
+                <option value="all">Vsi izdajatelji</option>
+                {issuersHook.issuers.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {issuerLabel(i)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -293,6 +344,7 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
                 <th className="px-3 py-2 font-semibold">Številka</th>
                 <th className="px-3 py-2 font-semibold">Datum</th>
                 <th className="px-3 py-2 font-semibold">Pacient</th>
+                {multiIssuer && <th className="px-3 py-2 font-semibold">Izdajatelj</th>}
                 <th className="px-3 py-2 text-right font-semibold">Znesek</th>
                 <th className="px-3 py-2 font-semibold">Način plačila</th>
                 <th className="px-3 py-2 font-semibold">Status</th>
@@ -301,17 +353,17 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
             <tbody>
               {loading && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-4 text-[var(--ink-soft,#45524f)]">Nalaganje…</td>
+                  <td colSpan={columns} className="px-3 py-4 text-[var(--ink-soft,#45524f)]">Nalaganje…</td>
                 </tr>
               )}
               {error && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-4 text-[var(--danger,#b3261e)]">{error}</td>
+                  <td colSpan={columns} className="px-3 py-4 text-[var(--danger,#b3261e)]">{error}</td>
                 </tr>
               )}
               {!loading && !error && shown.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-3 py-4 italic text-[var(--muted,#6f7c79)]">Ni računov.</td>
+                  <td colSpan={columns} className="px-3 py-4 italic text-[var(--muted,#6f7c79)]">Ni računov.</td>
                 </tr>
               )}
               {shown.map((inv) => {
@@ -325,6 +377,7 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
                     <td className="px-3 py-2 font-medium">{inv.number ?? '—'}</td>
                     <td className="px-3 py-2">{inv.issuedAt ? formatDateTime(inv.issuedAt) : formatDate(invoiceDay(inv))}</td>
                     <td className="px-3 py-2">{inv.patientName}</td>
+                    {multiIssuer && <td className="px-3 py-2 text-[var(--ink-soft,#45524f)]">{inv.issuerId ? issuerNameById.get(inv.issuerId) : '—'}</td>}
                     <td className="px-3 py-2 text-right">{formatEur(inv.totalEur)}</td>
                     <td className="px-3 py-2">{PAYMENT_METHOD_LABELS[inv.paymentMethod]}</td>
                     <td className="px-3 py-2">
@@ -349,12 +402,24 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
             {shown.length > 0 && (
               <tfoot>
                 <tr className="border-t-2 border-[var(--ink,#1c2624)]">
-                  <td colSpan={3} className="px-3 py-2 font-semibold">
+                  <td colSpan={multiIssuer ? 4 : 3} className="px-3 py-2 font-semibold">
                     Skupaj izdanih ({shown.filter((i) => i.status === 'issued').length})
                   </td>
                   <td className="px-3 py-2 text-right font-bold">{formatEur(issuedSum)}</td>
                   <td colSpan={2} />
                 </tr>
+                {multiIssuer &&
+                  issuerFilter === 'all' &&
+                  issuedSumByIssuer.length > 1 &&
+                  issuedSumByIssuer.map((row) => (
+                    <tr key={row.id} className="text-[var(--ink-soft,#45524f)]">
+                      <td colSpan={4} className="px-3 py-1 pl-6">
+                        {row.name}
+                      </td>
+                      <td className="px-3 py-1 text-right">{formatEur(row.sum)}</td>
+                      <td colSpan={2} />
+                    </tr>
+                  ))}
               </tfoot>
             )}
           </table>

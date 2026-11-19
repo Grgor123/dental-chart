@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
+import { useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type RefObject } from 'react';
 import { servicesWord, usePriceList, type Service, type ServiceCategory, type ServiceFields } from '../../hooks/usePriceList';
 import { useZzzsCatalogue, useZzzsSetting, type ZzzsEntry } from '../../hooks/useZzzs';
+import { issuerLabel, useIssuers, type Issuer } from '../../hooks/useIssuers';
 import {
   CHART_LINK_CHOICES,
   chartLinkLabel,
@@ -32,6 +33,11 @@ import { DEFAULT_UNIT } from '../../../supabase/functions/_shared/invoice/render
 // practice's own list from CSV/Excel either way. The "Iz karte" column sets
 // which chart mark a service is billed for (see lib/chartBilling.ts) — with
 // the switch on, services with a known ZZZS code are linked automatically.
+//
+// Several issuers (migrations 065–066): pills on top — "Vsi izdajatelji"
+// lists everything with an Izdajatelj column; one issuer lists only its items
+// and is where its import, ZZZS šifrant (switched on per issuer — it's for
+// dental services) and new items go.
 
 const VAT_PRESETS = [0, 5, 9.5, 22];
 
@@ -74,6 +80,19 @@ export function PriceListSection() {
     importServices,
   } = usePriceList();
   const zzzs = useZzzsSetting();
+  // Several issuers (migration 065): a view per issuer, or all of them.
+  const issuersHook = useIssuers();
+  const multiView = issuersHook.active.length > 1;
+  const [view, setView] = useState<string>('all');
+  const viewIssuer = multiView
+    ? view === 'all'
+      ? null
+      : (issuersHook.issuers.find((i) => i.id === view) ?? null)
+    : issuersHook.defaultIssuer;
+  const defaultIssuerId = issuersHook.defaultIssuer?.id ?? null;
+  // The issuer column only in the "all issuers" view.
+  const issuerOptions = multiView && !viewIssuer ? issuersHook.active : null;
+  const newRowNameRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [categoryMessage, setCategoryMessage] = useState<string | null>(null);
@@ -81,25 +100,64 @@ export function PriceListSection() {
   const [zzzsMessage, setZzzsMessage] = useState<string | null>(null);
   // The catalogue is needed for the ZZZS column/picker, and to check ZZZS
   // codes in an imported file.
-  const catalogue = useZzzsCatalogue(zzzs.enabled || dialog === 'import');
-  const zzzsOn = zzzs.enabled;
-  const usedZzzsCodes = useMemo(() => new Set(services.map((s) => s.zzzsCode).filter((c): c is string => !!c)), [services]);
-  const needsPrice = services.filter((s) => s.isActive && s.zzzsCode && s.priceEur === 0).length;
+  // ZZZS tools/column: the viewed issuer's own switch (none in the "all" view);
+  // chart links keep following the practice-wide flag ("any issuer").
+  const zzzsOn = viewIssuer ? viewIssuer.useZzzs : multiView ? false : zzzs.enabled;
+  const catalogue = useZzzsCatalogue(zzzsOn || dialog === 'import');
+  const viewServices = useMemo(
+    () => (viewIssuer ? services.filter((s) => (s.issuerId ?? defaultIssuerId) === viewIssuer.id) : services),
+    [services, viewIssuer, defaultIssuerId]
+  );
+  const usedZzzsCodes = useMemo(() => new Set(viewServices.map((s) => s.zzzsCode).filter((c): c is string => !!c)), [viewServices]);
+  const needsPrice = viewServices.filter((s) => s.isActive && s.zzzsCode && s.priceEur === 0).length;
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return services.filter((s) => {
+    return viewServices.filter((s) => {
       if (!showArchived && !s.isActive) return false;
       if (!q) return true;
       return s.name.toLowerCase().includes(q) || (s.code ?? '').toLowerCase().includes(q);
     });
-  }, [services, query, showArchived]);
+  }, [viewServices, query, showArchived]);
+
+  async function setZzzsFor(on: boolean) {
+    const result = viewIssuer ? await issuersHook.setUseZzzs(viewIssuer.id, on) : await zzzs.setZzzsEnabled(on);
+    setZzzsMessage(result.error ?? null);
+    if (viewIssuer) await zzzs.reload();
+  }
+
+  function focusNewRow() {
+    newRowNameRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    newRowNameRef.current?.focus();
+  }
 
   if (loading || zzzs.loading) return <p className="text-sm text-[var(--ink-soft,#45524f)]">Nalaganje …</p>;
   if (error) return <p className="text-sm text-[var(--danger,#b3261e)]">Napaka pri nalaganju: {error}</p>;
 
   return (
     <div className="flex flex-col gap-4">
+      {multiView && (
+        <div className="flex flex-wrap gap-2">
+          {[{ id: 'all', label: 'Vsi izdajatelji' }, ...issuersHook.active.map((i) => ({ id: i.id, label: issuerLabel(i) }))].map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              onClick={() => {
+                setView(v.id);
+                setDialog(null);
+              }}
+              className={`rounded-full px-3.5 py-1.5 text-sm font-medium ${
+                view === v.id
+                  ? 'bg-[var(--accent,#2e6e62)] text-white'
+                  : 'border border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)] hover:border-[var(--accent,#2e6e62)]'
+              }`}
+            >
+              {v.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {(viewIssuer || !multiView) && (
       <div className="flex flex-col gap-1">
         <label className="flex w-fit cursor-pointer items-center gap-3 text-sm font-medium text-[var(--ink,#1c2624)]">
           <input
@@ -107,10 +165,7 @@ export function PriceListSection() {
             role="switch"
             className="peer sr-only"
             checked={zzzsOn}
-            onChange={async (e) => {
-              const result = await zzzs.setZzzsEnabled(e.target.checked);
-              setZzzsMessage(result.error ?? null);
-            }}
+            onChange={(e) => void setZzzsFor(e.target.checked)}
           />
           <span
             aria-hidden
@@ -122,7 +177,7 @@ export function PriceListSection() {
               className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-[left] ${zzzsOn ? 'left-[18px]' : 'left-0.5'}`}
             />
           </span>
-          Uporabljaj šifrant ZZZS
+          Uporabljaj šifrant ZZZS{multiView && viewIssuer ? ` za izdajatelja »${issuerLabel(viewIssuer)}«` : ''}
         </label>
         <p className="text-xs text-[var(--muted,#6f7c79)]">
           {zzzsOn
@@ -131,6 +186,7 @@ export function PriceListSection() {
         </p>
         {(zzzsMessage || zzzs.error) && <p className="text-xs text-[var(--danger,#b3261e)]">{zzzsMessage ?? zzzs.error}</p>}
       </div>
+      )}
 
       <CategoryStrip
         categories={categories}
@@ -155,22 +211,34 @@ export function PriceListSection() {
           <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
           Prikaži arhivirane
         </label>
+        <button
+          type="button"
+          onClick={focusNewRow}
+          className="rounded bg-[var(--accent,#2e6e62)] px-3 py-2 text-sm font-medium text-white hover:opacity-90"
+        >
+          + Nova postavka
+        </button>
         {zzzsOn && (
           <button
             type="button"
             onClick={() => setDialog('zzzs')}
-            className="rounded bg-[var(--accent,#2e6e62)] px-3 py-2 text-sm font-medium text-white hover:opacity-90"
+            className="rounded border border-[var(--accent,#2e6e62)] px-3 py-2 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#eaf4f1]"
           >
             + Iz šifranta ZZZS
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => setDialog('import')}
-          className="rounded border border-[var(--accent,#2e6e62)] px-3 py-2 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#eaf4f1]"
-        >
-          Uvozi cenik
-        </button>
+        {(viewIssuer || !multiView) && (
+          <button
+            type="button"
+            onClick={() => setDialog('import')}
+            className="rounded border border-[var(--accent,#2e6e62)] px-3 py-2 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#eaf4f1]"
+          >
+            Uvozi cenik (CSV / Excel)
+          </button>
+        )}
+        {multiView && !viewIssuer && (
+          <span className="text-xs text-[var(--muted,#6f7c79)]">Za uvoz cenika in šifrant ZZZS izberite izdajatelja zgoraj.</span>
+        )}
       </div>
       {needsPrice > 0 && (
         <p className="rounded border border-[#EF9F27] bg-[#fff6e5] px-3 py-2 text-sm text-[#6b4a00]">
@@ -186,6 +254,7 @@ export function PriceListSection() {
               {zzzsOn && <th className="px-2 py-2 font-semibold">ZZZS</th>}
               <th className="px-2 py-2 font-semibold">Naziv</th>
               <th className="px-2 py-2 font-semibold">Kategorija</th>
+              {issuerOptions && <th className="px-2 py-2 font-semibold">Izdajatelj</th>}
               <th className="px-2 py-2 text-right font-semibold">Cena</th>
               <th className="px-2 py-2 font-semibold" title="Enota mere na računu">EM</th>
               <th className="px-2 py-2 font-semibold">DDV</th>
@@ -203,20 +272,28 @@ export function PriceListSection() {
                 categories={categories}
                 zzzsOn={zzzsOn}
                 zzzsEntries={catalogue.entries}
-                link={effectiveChartLink(s.id, s.zzzsCode, links, zzzsOn)}
+                issuers={issuerOptions}
+                link={effectiveChartLink(s.id, s.zzzsCode, links, zzzs.enabled)}
                 onSave={(fields) => updateService(s.id, fields)}
                 onSetActive={(active) => setServiceActive(s.id, active)}
-                onSetLink={(choice) => setServiceLink(s.id, choice, zzzsOn)}
+                onSetLink={(choice) => setServiceLink(s.id, choice, zzzs.enabled)}
               />
             ))}
-            {visible.length === 0 && services.length > 0 && (
+            {visible.length === 0 && viewServices.length > 0 && (
               <tr>
-                <td colSpan={zzzsOn ? 9 : 8} className="px-3 py-4 text-center text-[var(--muted,#6f7c79)]">
+                <td colSpan={(zzzsOn ? 9 : 8) + (issuerOptions ? 1 : 0)} className="px-3 py-4 text-center text-[var(--muted,#6f7c79)]">
                   Ni storitev za ta iskalni niz.
                 </td>
               </tr>
             )}
-            <NewServiceRow categories={categories} zzzsOn={zzzsOn} onCreate={createService} />
+            <NewServiceRow
+              categories={categories}
+              zzzsOn={zzzsOn}
+              issuers={issuerOptions}
+              defaultIssuerId={viewIssuer?.id ?? defaultIssuerId}
+              nameRef={newRowNameRef}
+              onCreate={createService}
+            />
           </tbody>
         </table>
       </div>
@@ -228,16 +305,16 @@ export function PriceListSection() {
           error={catalogue.error}
           usedCodes={usedZzzsCodes}
           categories={categories}
-          onAdd={addZzzsServices}
+          onAdd={(items, categoryId) => addZzzsServices(items, categoryId, viewIssuer?.id ?? null)}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog === 'import' && (
         <PriceListImportDialog
-          services={services}
+          services={viewServices}
           zzzsEntries={catalogue.entries}
           zzzsLoading={catalogue.loading}
-          onImport={importServices}
+          onImport={(rows) => importServices(rows, viewIssuer?.id ?? null)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -354,6 +431,8 @@ interface ServiceRowProps {
   categories: ServiceCategory[];
   zzzsOn: boolean;
   zzzsEntries: Map<string, ZzzsEntry>;
+  /** Several issuers: the issuer column's choices; null = column hidden. */
+  issuers: Issuer[] | null;
   link: EffectiveChartLink | null;
   onSave: (fields: ServiceFields) => Promise<{ error?: string }>;
   onSetActive: (active: boolean) => Promise<{ error?: string }>;
@@ -366,11 +445,12 @@ interface ServiceRowProps {
 // service and never re-synced from props — after a successful save the
 // service prop settles back to exactly this state anyway, and re-syncing
 // would fight whatever the person is mid-typing in another field.
-function ServiceRow({ service, categories, zzzsOn, zzzsEntries, link, onSave, onSetActive, onSetLink }: ServiceRowProps) {
+function ServiceRow({ service, categories, zzzsOn, zzzsEntries, issuers, link, onSave, onSetActive, onSetLink }: ServiceRowProps) {
   const [name, setName] = useState(service.name);
   const [code, setCode] = useState(service.code ?? '');
   const [zzzsCode, setZzzsCode] = useState(service.zzzsCode ?? '');
   const [categoryId, setCategoryId] = useState(service.categoryId ?? '');
+  const [issuerId, setIssuerId] = useState(service.issuerId ?? '');
   const [priceStr, setPriceStr] = useState(priceText(service.priceEur));
   const [vatRate, setVatRate] = useState(service.vatRate);
   const [unit, setUnit] = useState(service.unit);
@@ -386,6 +466,7 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, link, onSave, on
     vatRate: service.vatRate,
     unit: service.unit,
     zzzsCode: service.zzzsCode ?? '',
+    issuerId: service.issuerId,
   });
 
   const vatOptions = VAT_PRESETS.includes(vatRate) ? VAT_PRESETS : [...VAT_PRESETS, vatRate].sort((a, b) => a - b);
@@ -399,7 +480,8 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, link, onSave, on
       fields.priceEur === saved.current.priceEur &&
       fields.vatRate === saved.current.vatRate &&
       fields.unit === saved.current.unit &&
-      fields.zzzsCode === saved.current.zzzsCode;
+      fields.zzzsCode === saved.current.zzzsCode &&
+      fields.issuerId === saved.current.issuerId;
     if (unchanged) return;
     setBusy(true);
     const result = await onSave(fields);
@@ -526,6 +608,25 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, link, onSave, on
           ))}
         </select>
       </td>
+      {issuers && (
+        <td className="p-0.5">
+          <select
+            value={issuerId}
+            onChange={(e) => {
+              setIssuerId(e.target.value);
+              commit({ issuerId: e.target.value || null });
+            }}
+            className={INPUT_CLASS}
+          >
+            {issuers.map((i) => (
+              <option key={i.id} value={i.id}>
+                {issuerLabel(i)}
+              </option>
+            ))}
+            {issuerId && !issuers.some((i) => i.id === issuerId) && <option value={issuerId}>(arhiviran izdajatelj)</option>}
+          </select>
+        </td>
+      )}
       <td className="p-0.5">
         <input
           value={priceStr}
@@ -609,16 +710,22 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, link, onSave, on
 interface NewServiceRowProps {
   categories: ServiceCategory[];
   zzzsOn: boolean;
+  issuers: Issuer[] | null;
+  defaultIssuerId: string | null;
+  /** "+ Nova postavka" focuses the name field. */
+  nameRef: RefObject<HTMLInputElement | null>;
   onCreate: (fields: ServiceFields) => Promise<{ error?: string }>;
 }
 
 // The permanent last row — a "+" marker in the first cell, blank fields
 // otherwise. Filling in a name and a valid price and leaving the row
 // creates the service; the row then clears itself for the next one.
-function NewServiceRow({ categories, zzzsOn, onCreate }: NewServiceRowProps) {
+function NewServiceRow({ categories, zzzsOn, issuers, defaultIssuerId, nameRef, onCreate }: NewServiceRowProps) {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  // Stays on the last chosen issuer for the next row (entering several products in a row).
+  const [issuerId, setIssuerId] = useState<string | null>(null);
   const [priceStr, setPriceStr] = useState('');
   const [vatRate, setVatRate] = useState(0);
   const [unit, setUnit] = useState(DEFAULT_UNIT);
@@ -645,7 +752,17 @@ function NewServiceRow({ categories, zzzsOn, onCreate }: NewServiceRowProps) {
       return;
     }
     setBusy(true);
-    const result = await onCreate({ name, code, categoryId: categoryId || null, description: '', priceEur: price, vatRate, unit, zzzsCode: '' });
+    const result = await onCreate({
+      name,
+      code,
+      categoryId: categoryId || null,
+      description: '',
+      priceEur: price,
+      vatRate,
+      unit,
+      zzzsCode: '',
+      issuerId: issuerId ?? defaultIssuerId,
+    });
     setBusy(false);
     if (result.error) {
       setError(result.error);
@@ -679,6 +796,7 @@ function NewServiceRow({ categories, zzzsOn, onCreate }: NewServiceRowProps) {
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={blurOnEnter}
+          ref={nameRef}
           placeholder="Nova storitev …"
           className={INPUT_CLASS + ' placeholder:text-[var(--muted,#6f7c79)]'}
         />
@@ -693,6 +811,17 @@ function NewServiceRow({ categories, zzzsOn, onCreate }: NewServiceRowProps) {
           ))}
         </select>
       </td>
+      {issuers && (
+        <td className="p-0.5">
+          <select value={issuerId ?? defaultIssuerId ?? ''} onChange={(e) => setIssuerId(e.target.value)} className={INPUT_CLASS}>
+            {issuers.map((i) => (
+              <option key={i.id} value={i.id}>
+                {issuerLabel(i)}
+              </option>
+            ))}
+          </select>
+        </td>
+      )}
       <td className="p-0.5">
         <input
           value={priceStr}

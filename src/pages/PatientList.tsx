@@ -1,4 +1,5 @@
 import { useUnsignedVisits } from '../hooks/useUnsignedVisits';
+import { useMaterialExpiryAlerts } from '../hooks/useMaterials';
 import { useMemo, useState, type FormEvent } from 'react';
 import PhoneInput from 'react-phone-number-input';
 import 'react-phone-number-input/style.css';
@@ -21,6 +22,8 @@ interface PatientListProps {
   onNavigateInvoices: () => void;
   /** Its own menu item: starts this page afresh. */
   onNavigateStoritve: () => void;
+  /** Opens Nastavitve → Materiali (the expiry notice below links there). */
+  onNavigateMaterials?: () => void;
 }
 
 // Formats a patient's own display label consistently everywhere it's
@@ -60,13 +63,15 @@ const SEX_LABELS: Record<Patient['sex'], string> = { M: 'M', F: 'Ž' };
 // lifecycle" and "Current Status & Next Steps"). Selecting a patient hands
 // their id up to App.tsx, which resolves/creates their open visit
 // (useOpenVisit.ts) before mounting PatientChart.
-export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, onNavigateEmail, onNavigateSettings, onNavigateInvoices, onNavigateStoritve }: PatientListProps) {
+export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, onNavigateEmail, onNavigateSettings, onNavigateInvoices, onNavigateStoritve, onNavigateMaterials }: PatientListProps) {
   const { patients, loading, error, createPatient } = usePatients();
   const { practiceName } = usePracticeContext();
   const [query, setQuery] = useState('');
   const [showNewForm, setShowNewForm] = useState(false);
   // Closed visits waiting for the dentist's signature (migration 056).
   const unsignedVisits = useUnsignedVisits();
+  // Material packages in stock/open that expired or expire soon (migration 063).
+  const expiryAlerts = useMaterialExpiryAlerts();
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -108,6 +113,27 @@ export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, on
             {showNewForm ? 'Prekliči' : '+ Nov pacient'}
           </button>
         </div>
+
+        {expiryAlerts && (expiryAlerts.expired > 0 || expiryAlerts.soon > 0) && (
+          <button
+            type="button"
+            onClick={onNavigateMaterials}
+            className={`rounded border px-3 py-2 text-left text-sm ${
+              expiryAlerts.expired > 0
+                ? 'border-[var(--danger,#b3261e)] bg-[var(--danger-bg,#fdecea)] text-[var(--danger,#b3261e)]'
+                : 'border-[#f0d38a] bg-[#fff8e6] text-[#8a5a00]'
+            }`}
+          >
+            <strong>Roki uporabe materialov:</strong>{' '}
+            {[
+              expiryAlerts.expired > 0 && `${expiryAlerts.expired} pretečenih paketov na zalogi`,
+              expiryAlerts.soon > 0 && `${expiryAlerts.soon} s rokom v ${expiryAlerts.warnDays} dneh`,
+            ]
+              .filter(Boolean)
+              .join(', ')}{' '}
+            — odpri zalogo →
+          </button>
+        )}
 
         {unsignedVisits.length > 0 && (
           <details className="rounded border border-[#f0d38a] bg-[#fff8e6] px-3 py-2 text-sm text-[var(--ink,#1c2624)]">

@@ -63,6 +63,17 @@ Deno.serve(async (req) => {
   const pdfBase64 = typeof body?.pdfBase64 === 'string' ? body.pdfBase64 : '';
   const filename = typeof body?.filename === 'string' ? body.filename : 'racun.pdf';
   const rawRecipients: unknown[] = Array.isArray(body?.to) ? body.to : [];
+  // The bill's other invoices (migration 067: one bill, several issuers) —
+  // attached to the same email, each checked below.
+  const rawExtras: unknown[] = Array.isArray(body?.extraAttachments) ? body.extraAttachments.slice(0, 5) : [];
+  const extras = rawExtras
+    .map((e) => e as { invoiceId?: unknown; filename?: unknown; pdfBase64?: unknown })
+    .filter((e) => typeof e.invoiceId === 'string' && typeof e.pdfBase64 === 'string')
+    .map((e) => ({
+      invoiceId: e.invoiceId as string,
+      filename: typeof e.filename === 'string' ? e.filename.replace(/[^\w.\-]/g, '_').slice(0, 80) : 'racun.pdf',
+      pdfBase64: e.pdfBase64 as string,
+    }));
 
   const recipients = [...new Set(rawRecipients.filter((r): r is string => typeof r === 'string').map((r) => r.trim().toLowerCase()))];
   if (!invoiceId) return json({ error: 'Missing invoiceId' }, 400);
@@ -82,16 +93,37 @@ Deno.serve(async (req) => {
   if (pdfBytes.length === 0 || pdfBytes.length > MAX_PDF_BYTES || new TextDecoder().decode(pdfBytes.slice(0, 5)) !== '%PDF-') {
     return json({ error: 'Priponka ni veljaven PDF.' }, 400);
   }
+  let totalBytes = pdfBytes.length;
+  for (const extra of extras) {
+    let bytes: Uint8Array;
+    try {
+      bytes = Uint8Array.from(atob(extra.pdfBase64), (c) => c.charCodeAt(0));
+    } catch {
+      return json({ error: 'Priponka ni veljavna.' }, 400);
+    }
+    if (bytes.length === 0 || new TextDecoder().decode(bytes.slice(0, 5)) !== '%PDF-') return json({ error: 'Priponka ni veljaven PDF.' }, 400);
+    totalBytes += bytes.length;
+  }
+  if (totalBytes > MAX_PDF_BYTES) return json({ error: 'Priponke so skupaj prevelike za e-pošto.' }, 400);
 
   // The invoice, through the user's own RLS.
   const asUser = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { global: { headers: { Authorization: authHeader } } });
   const { data: invoice } = await asUser
     .from('invoices')
-    .select('id, practice_id, patient_id, status, number')
+    .select('*')
     .eq('id', invoiceId)
     .maybeSingle();
   if (!invoice) return json({ error: 'Račun ni bil najden.' }, 404);
   if (invoice.status !== 'issued') return json({ error: 'Po e-pošti je mogoče poslati le izdan račun.' }, 409);
+  // Extra attachments: issued invoices of the same bill, read through the user's RLS.
+  if (extras.length > 0) {
+    const billId = (invoice as Record<string, unknown>).bill_id as string | null;
+    const { data: siblings } = billId
+      ? await asUser.from('invoices').select('id, status').eq('bill_id', billId).in('id', extras.map((e) => e.invoiceId))
+      : { data: [] as { id: string; status: string }[] };
+    const ok = new Set((siblings ?? []).filter((r) => r.status === 'issued').map((r) => r.id as string));
+    if (extras.some((e) => !ok.has(e.invoiceId))) return json({ error: 'Priložen račun ne spada k temu nakupu.' }, 400);
+  }
 
   const service = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
   const { data: practice } = await service
@@ -100,11 +132,11 @@ Deno.serve(async (req) => {
     .eq('id', invoice.practice_id)
     .single();
   if (!practice) return json({ error: 'Ordinacija ni bila najdena.' }, 500);
-  const { data: settings } = await service
-    .from('invoice_settings')
-    .select('legal_name, email')
-    .eq('practice_id', invoice.practice_id)
-    .maybeSingle();
+  // The invoice's own issuer (migration 065); older databases: the practice's settings.
+  const issuerId = (invoice as Record<string, unknown>).issuer_id as string | null | undefined;
+  const { data: settings } = issuerId
+    ? await service.from('issuers').select('legal_name, email').eq('id', issuerId).maybeSingle()
+    : await service.from('invoice_settings').select('legal_name, email').eq('practice_id', invoice.practice_id).maybeSingle();
 
   const sender = resolveSenderIdentity({
     name: practice.name,
@@ -131,19 +163,25 @@ Deno.serve(async (req) => {
         replyTo,
         subject,
         html,
-        attachments: [{ filename, contentType: 'application/pdf', base64: pdfBase64 }],
+        attachments: [
+          { filename, contentType: 'application/pdf', base64: pdfBase64 },
+          ...extras.map((e) => ({ filename: e.filename, contentType: 'application/pdf', base64: e.pdfBase64 })),
+        ],
       });
-      await logEmail(service, {
-        patientId: invoice.patient_id,
-        invoiceId: invoice.id,
-        emailType: 'invoice',
-        recipientEmail: to,
-        subject,
-        bodyHtml: html,
-        status: 'sent',
-        providerMessageId: messageId,
-        senderDomain: sender.fromDomain,
-      });
+      // Logged on every invoice of the email, so each shows "Poslano po e-pošti".
+      for (const loggedId of [invoice.id as string, ...extras.map((e) => e.invoiceId)]) {
+        await logEmail(service, {
+          patientId: invoice.patient_id,
+          invoiceId: loggedId,
+          emailType: 'invoice',
+          recipientEmail: to,
+          subject,
+          bodyHtml: html,
+          status: 'sent',
+          providerMessageId: loggedId === invoice.id ? messageId : undefined,
+          senderDomain: sender.fromDomain,
+        });
+      }
       results.push({ to, status: 'sent' });
     } catch (sendError) {
       const errorMessage = sendError instanceof Error ? sendError.message : String(sendError);

@@ -42,6 +42,8 @@ import { formatDate, formatEur } from '../../supabase/functions/_shared/invoice/
 import { contactDifferences, HealthBanner, HealthQuestionnaireModal } from '../components/questionnaire/HealthQuestionnaire';
 import type { ContactData } from '../../supabase/functions/_shared/questionnaire';
 import { describeToothRecord } from '../lib/describeToothRecord';
+import { MaterialsPanel } from '../components/materials/MaterialsPanel';
+import { materialLabel, useMaterialSettings, usePatientMaterials } from '../hooks/useMaterials';
 import { APPOINTMENT_STATUS_META } from '../lib/appointmentStatus';
 import type { Surface, ToothStatus, EndoStage, PocketDepths, GumMargin, BleedingPoints } from '../types/dental';
 
@@ -431,7 +433,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
 
   // Frame 7: "Legenda" (holding the clickable status toolbar) is the
   // first/default tab.
-  const [activeTab, setActiveTab] = useState<'legenda' | 'storitve'>('legenda');
+  const [activeTab, setActiveTab] = useState<'legenda' | 'storitve' | 'materiali'>('legenda');
 
   // ---- Frame 2: patient info — REAL, per Gregor's explicit request
   // (including two fields with no prior column, added via migration
@@ -730,6 +732,27 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
   // replaces PatientPageMockup.tsx's fabricated MOCK_VISIT_HISTORY.
   const patientHistory = usePatientHistory(patientId);
   const patientHistoryEntries = patientHistory.entries;
+  // Materials/devices used (MDR traceability, migration 063) — Frame 7's
+  // "Materiali" tab; the visit history reloads after each change.
+  const patientMaterials = usePatientMaterials(patientId);
+  // The practice's MDR switch (Nastavitve → Materiali): off hides the tab.
+  const mdrEnabled = useMaterialSettings().settings.mdrEnabled;
+  const visitDates = useMemo(
+    () => Object.fromEntries(patientHistoryEntries.map((e) => [e.visitId, e.date])),
+    [patientHistoryEntries]
+  );
+  // The teeth selected on the chart, in chart-number order.
+  const selectedTeeth = useMemo(
+    () => [...new Set(selection.map((t) => t.fdi))].sort((a, b) => Number(a) - Number(b)),
+    [selection]
+  );
+  const withHistoryReload =
+    <A extends unknown[]>(fn: (...args: A) => Promise<{ error?: string }>) =>
+    async (...args: A) => {
+      const result = await fn(...args);
+      if (!result.error) patientHistory.reload();
+      return result;
+    };
   // "Podpiši obisk" (migration 056): which visit the signing window is for.
   const [signingVisitId, setSigningVisitId] = useState<string | null>(null);
   const [signPrepareError, setSignPrepareError] = useState<string | null>(null);
@@ -1249,9 +1272,9 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                 onSign={() => setSigningVisitId(visit.visitId)}
               />
             </div>
-            {visit.items.length > 0 && (
+            {visit.items.length + visit.materials.length > 0 && (
               <ul className="mt-1 flex flex-col gap-0.5 text-sm text-[var(--ink,#1c2624)]">
-                {visit.items.map((item, j) => (
+                {[...visit.items, ...visit.materials].map((item, j) => (
                   <li key={j}>• {item}</li>
                 ))}
               </ul>
@@ -1548,7 +1571,10 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
         <SignVisitModal
           key={signingVisitId}
           dateLabel={signingDateLabel(patientHistoryEntries, signingVisitId)}
-          items={patientHistoryEntries.find((e) => e.visitId === signingVisitId)?.items ?? []}
+          items={(() => {
+            const entry = patientHistoryEntries.find((e) => e.visitId === signingVisitId);
+            return entry ? [...entry.items, ...entry.materials] : [];
+          })()}
           itemsLoading={patientHistory.loading}
           initialNote={patientHistoryEntries.find((e) => e.visitId === signingVisitId)?.note ?? ''}
           onSign={(note) => handleSign(signingVisitId, note)}
@@ -1578,6 +1604,15 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
             uneruptedFdis: unerupted,
           }}
           notesByFdi={notesByFdi}
+          materials={patientMaterials.usages.map((u) => ({
+            date: visitDates[u.visitId] ?? u.createdAt.slice(0, 10),
+            name: materialLabel(u),
+            code: u.productCode,
+            lot: u.lot,
+            serial: u.serial,
+            expiry: u.expiryDate,
+            teeth: u.teeth,
+          }))}
           onDone={() => setPrintingChart(false)}
         />
       )}
@@ -2147,6 +2182,17 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                   >
                     Storitve po zobeh
                   </button>
+                  {mdrEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('materiali')}
+                    className={`-mb-px border-b-2 px-3 py-2 text-sm font-semibold ${
+                      activeTab === 'materiali' ? 'border-[var(--accent,#2e6e62)] text-[var(--accent,#2e6e62)]' : 'border-transparent text-[var(--ink-soft,#45524f)]'
+                    }`}
+                  >
+                    Materiali
+                  </button>
+                  )}
                 </div>
                 {activeTab === 'legenda' && (
                   <div className="mb-2 flex flex-wrap items-center gap-2 min-[1400px]:flex-none min-[1400px]:flex-nowrap">
@@ -2185,6 +2231,19 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                   bridgeMessage={bridgeMessage}
                   onSetDentition={hasChildDentition(dentition) ? handleSetDentition : undefined}
                   dentitionMessage={dentitionError}
+                />
+              )}
+
+              {activeTab === 'materiali' && mdrEnabled && (
+                <MaterialsPanel
+                  visitId={visitId ?? null}
+                  selectedTeeth={selectedTeeth}
+                  usages={patientMaterials.usages}
+                  visitDates={visitDates}
+                  addUsageFromItem={withHistoryReload(patientMaterials.addUsageFromItem)}
+                  removeUsage={withHistoryReload(patientMaterials.removeUsage)}
+                  setUsageTeeth={withHistoryReload(patientMaterials.setUsageTeeth)}
+                  loadError={patientMaterials.error}
                 />
               )}
 

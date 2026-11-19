@@ -217,6 +217,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
       onNavigateSettings={goSettings}
       onNavigateStoritve={goList}
       onNavigateInvoices={goInvoices}
+      onNavigateMaterials={() => go({ page: 'settings', section: 'materiali' })}
     />
   );
 }

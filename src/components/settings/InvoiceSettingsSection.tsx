@@ -1,10 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { invoiceSettingsComplete, useInvoiceSettings, type InvoiceSettings } from '../../hooks/useInvoiceSettings';
+import { invoiceSettingsComplete, type InvoiceSettings } from '../../hooks/useInvoiceSettings';
 import { formatIban, normalizeIban } from '../../../supabase/functions/_shared/invoice/payment';
-import { FursPremiseSection } from './FursPremiseSection';
 
-// Nastavitve → Podatki za račune — the issuer details printed on every
-// invoice (supabase/migrations/023_add_invoicing.sql, invoice_settings).
+// Nastavitve → Izdajatelji → one issuer's details printed on its invoices
+// (migration 065, `issuers`; before it, invoice_settings — migration 023).
 // Same no-save-button feel as Cenik: a field saves when it's left (text) or
 // changed (checkbox, buttons). Each issued invoice keeps its own snapshot, so
 // editing here never changes an invoice that's already been issued.
@@ -78,25 +77,43 @@ function Field({ label, hint, children, wide }: { label: string; hint?: string; 
   );
 }
 
-export function InvoiceSettingsSection() {
-  const { settings, loading, error, save } = useInvoiceSettings();
+/**
+ * One issuer's details. Mounted per issuer (key = issuer id): the stored values
+ * are taken once, so a save in flight never overwrites the field being typed.
+ * The same sections for every issuer (and for a new one): logo, issuer,
+ * contact, payment (+ `paymentMethods`), texts, FURS (premise label + `furs`).
+ * The print settings are practice-wide and live outside this form.
+ */
+export function InvoiceSettingsSection({
+  settings,
+  onChange,
+  readOnly,
+  paymentMethods,
+  furs,
+  draftMode = false,
+}: {
+  settings: InvoiceSettings;
+  /** Every change, as it's made — the form saves nothing itself ("Shrani podatke" below it does). */
+  onChange: (next: InvoiceSettings) => void;
+  readOnly: boolean;
+  /** The issuer's accepted payment methods, shown in the Plačilo section. */
+  paymentMethods?: ReactNode;
+  furs?: ReactNode;
+  /** A new issuer not saved yet: no "missing details" warning. */
+  draftMode?: boolean;
+}) {
   const [draft, setDraft] = useState<InvoiceSettings>(settings);
-  const [status, setStatus] = useState<{ kind: 'saved' | 'error'; text: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Take the stored values ONCE, when loading finishes. Re-syncing after every
-  // save would overwrite whatever is being typed in the next field while the
-  // previous field's save is still in flight.
+  // The parent keeps the current values and saves them with its button.
   useEffect(() => {
-    if (!loading) setDraft(settings);
+    onChange(draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading]);
+  }, [draft]);
 
-  async function commit(next: InvoiceSettings) {
-    if (JSON.stringify(next) === JSON.stringify(settings)) return;
-    const result = await save(next);
-    setStatus(result.error ? { kind: 'error', text: `Ni shranjeno: ${result.error}` } : { kind: 'saved', text: 'Shranjeno.' });
-  }
+  // Fields used to save themselves on blur; now every value just stays in the
+  // draft until "Shrani podatke".
+  function commit(_next: InvoiceSettings) {}
 
   function text(key: TextKey, props: { placeholder?: string; inputMode?: 'numeric' | 'text' } = {}) {
     return (
@@ -164,12 +181,9 @@ export function InvoiceSettingsSection() {
 
   const ibanCheck = draft.iban.trim() ? normalizeIban(draft.iban) : null;
 
-  if (loading) return <p className="text-sm text-[var(--ink-soft,#45524f)]">Nalaganje…</p>;
-  if (error) return <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>;
-
   return (
-    <div className="flex max-w-[860px] flex-col gap-6">
-      {!invoiceSettingsComplete(settings) && (
+    <fieldset disabled={readOnly} className="flex min-w-0 max-w-[860px] flex-col gap-6">
+      {!invoiceSettingsComplete(draftMode ? draft : settings) && (
         <p className="rounded border border-[#e0231c] bg-[#fdecea] px-3 py-2 text-sm text-[#8a1c14]">
           Za izdajo računov sta obvezna vsaj naziv izdajatelja in davčna številka.
         </p>
@@ -294,6 +308,8 @@ export function InvoiceSettingsSection() {
         </Field>
       </section>
 
+      {paymentMethods}
+
       <section className="grid gap-4 sm:grid-cols-2">
         <h3 className="text-sm font-bold text-[var(--ink,#1c2624)] sm:col-span-2">Besedila na računu</h3>
         <Field
@@ -312,78 +328,19 @@ export function InvoiceSettingsSection() {
         </Field>
       </section>
 
-      <section className="grid gap-4 sm:grid-cols-2">
-        <h3 className="text-sm font-bold text-[var(--ink,#1c2624)] sm:col-span-2">Tiskanje</h3>
-        <Field
-          label="Privzeto tiskanje"
-          hint="Ta gumb je na računu poudarjen, »Izdaj in natisni« pa natisne v tej obliki. Tiskalnik izberete v oknu za tiskanje — brskalnik si zapomni zadnjega."
-          wide
-        >
-          <div className="flex gap-2">
-            {(
-              [
-                ['receipt', 'Blagajniški trak'],
-                ['a4', 'A4'],
-              ] as const
-            ).map(([format, label]) => (
-              <button
-                key={format}
-                type="button"
-                onClick={() => {
-                  const next = { ...draft, defaultPrintFormat: format };
-                  setDraft(next);
-                  commit(next);
-                }}
-                className={`rounded-full px-4 py-1.5 text-sm font-medium ${
-                  draft.defaultPrintFormat === format
-                    ? 'bg-[var(--accent,#2e6e62)] text-white'
-                    : 'border border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)] hover:border-[var(--accent,#2e6e62)]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </Field>
-        <Field label="Širina blagajniškega traku">
-          <div className="flex gap-2">
-            {([80, 58] as const).map((width) => (
-              <button
-                key={width}
-                type="button"
-                onClick={() => {
-                  const next = { ...draft, receiptWidthMm: width };
-                  setDraft(next);
-                  commit(next);
-                }}
-                className={`rounded-full px-4 py-1.5 text-sm font-medium ${
-                  draft.receiptWidthMm === width
-                    ? 'bg-[var(--accent,#2e6e62)] text-white'
-                    : 'border border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)] hover:border-[var(--accent,#2e6e62)]'
-                }`}
-              >
-                {width} mm
-              </button>
-            ))}
-          </div>
-        </Field>
+      <section className="flex flex-col gap-3">
+        <h3 className="text-sm font-bold text-[var(--ink,#1c2624)]">Davčno potrjevanje (FURS)</h3>
         <Field
           label="Oznaka poslovnega prostora in naprave"
-          hint="Del številke računa (npr. P1-B1-14). Pod to oznako je poslovni prostor prijavljen pri FURS."
+          hint="Del številke računa (npr. P1-B1-14). Pod to oznako se poslovni prostor prijavi pri FURS."
         >
-          <span className="px-1 py-2 text-sm text-[var(--ink,#1c2624)]">
+          <span className="px-1 py-1 text-sm text-[var(--ink,#1c2624)]">
             {settings.premiseCode} – {settings.deviceCode}
           </span>
         </Field>
+        {furs}
       </section>
 
-      <FursPremiseSection premiseCode={settings.premiseCode} />
-
-      {status && (
-        <p className={`text-xs ${status.kind === 'error' ? 'text-[var(--danger,#b3261e)]' : 'text-[var(--muted,#6f7c79)]'}`}>
-          {status.text}
-        </p>
-      )}
       {notice && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onClick={() => setNotice(null)}>
           <div
@@ -406,6 +363,6 @@ export function InvoiceSettingsSection() {
           </div>
         </div>
       )}
-    </div>
+    </fieldset>
   );
 }

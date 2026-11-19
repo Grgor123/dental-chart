@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AppNavShell } from '../components/ui/AppNavShell';
 import { CardTabs } from '../components/ui/CardTabs';
 import { PriceListSection } from '../components/settings/PriceListSection';
-import { InvoiceSettingsSection } from '../components/settings/InvoiceSettingsSection';
+import { IssuersSection } from '../components/settings/IssuersSection';
 import { UserProfileSection } from '../components/settings/UserProfileSection';
 import { PracticeUsersSection } from '../components/settings/PracticeUsersSection';
 import { TeamSection } from '../components/settings/TeamSection';
@@ -11,6 +11,7 @@ import { ConsentTemplatesSection } from '../components/settings/ConsentTemplates
 import { AuditLogSection } from '../components/settings/AuditLogSection';
 import { IntegrationsSection } from '../components/settings/IntegrationsSection';
 import { OnlineBookingSection } from '../components/settings/OnlineBookingSection';
+import { MaterialsSection } from '../components/settings/MaterialsSection';
 import { usePracticeContext } from '../contexts/PracticeContext';
 
 interface SettingsProps {
@@ -31,12 +32,13 @@ interface SettingsProps {
 // of their own.
 const SECTIONS = [
   { key: 'cenik', label: 'Cenik' },
-  { key: 'racuni', label: 'Podatki za račune' },
+  { key: 'racuni', label: 'Izdajatelji' },
   { key: 'profil', label: 'Moj profil' },
   { key: 'delovni-cas', label: 'Delovni čas' },
   { key: 'ekipa', label: 'Ekipa' },
   { key: 'spletno', label: 'Spletno naročanje' },
   { key: 'soglasja', label: 'Soglasja' },
+  { key: 'materiali', label: 'Materiali (MDR)' },
   { key: 'uporabniki', label: 'Uporabniki' },
   // Owners only (webhooks send patient contact data out of the app).
   { key: 'integracije', label: 'Integracije', ownerOnly: true },
@@ -77,12 +79,13 @@ export function Settings({ onBack, onSignOut, onNavigateCalendar, onNavigateEmai
               className={`rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-5 ${squareTopLeft ? 'rounded-tl-none' : ''}`}
             >
               {section === 'cenik' && <PriceListSection />}
-              {section === 'racuni' && <InvoiceSettingsSection />}
+              {section === 'racuni' && <IssuersSection />}
               {section === 'profil' && <UserProfileSection />}
               {section === 'delovni-cas' && <PracticeHoursSection />}
               {section === 'ekipa' && <TeamSection />}
               {section === 'spletno' && <OnlineBookingSection />}
               {section === 'soglasja' && <ConsentTemplatesSection />}
+              {section === 'materiali' && <MaterialsSection />}
               {section === 'uporabniki' && <PracticeUsersSection />}
               {section === 'integracije' && role === 'owner' && <IntegrationsSection />}
               {section === 'revizija' && role === 'owner' && <AuditLogSection />}

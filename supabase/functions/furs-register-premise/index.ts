@@ -1,14 +1,18 @@
-// Deno Edge Function — registers the practice's business premise with FURS
-// ("Prijavi poslovni prostor", Nastavitve → Podatki za račune). Called from
-// the browser with the signed-in user's JWT: the practice and its premise
-// code (P1) are read through that user's RLS, the premise is registered with
-// FURS, and only on success is the furs_premises row written (service role —
-// the table has no client write policy, so "registered" can't be faked).
+// Deno Edge Function — registers an issuer's business premise with FURS
+// ("Prijavi poslovni prostor", Nastavitve → Izdajatelji → Davčno
+// potrjevanje). Called from the browser with the signed-in user's JWT and
+// {issuerId, …premise data}: the issuer and its premise code (P1) are read
+// through that user's RLS, the premise is registered with FURS under the
+// issuer's own certificate (migration 066; the default issuer may still use
+// the app-wide one), and only on success is the furs_premises row written
+// (service role — the table has no client write policy, so "registered"
+// can't be faked).
 //
 // Deploy: supabase functions deploy furs-register-premise
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { FURS_ENV } from '../_shared/furs/client.ts';
 import { registerPremise, type FursPremise } from '../_shared/furs/premise.ts';
+import { issuerCredentials } from '../_shared/furs/credentials.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
@@ -35,10 +39,12 @@ Deno.serve(async (req) => {
 
   const asUser = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { global: { headers: { Authorization: authHeader } } });
   const { data: userData } = await asUser.auth.getUser();
-  const { data: settings } = await asUser.from('invoice_settings').select('practice_id, premise_code').maybeSingle();
-  if (!userData?.user || !settings) return json({ error: 'Najprej shranite podatke za račune.' }, 400);
-
   const body = await req.json().catch(() => ({}));
+  // The issuer (RLS: only the caller's practice); no id = the default issuer.
+  let issuerQuery = asUser.from('issuers').select('id, practice_id, premise_code');
+  issuerQuery = typeof body.issuerId === 'string' ? issuerQuery.eq('id', body.issuerId) : issuerQuery.eq('is_default', true);
+  const { data: settings } = await issuerQuery.maybeSingle();
+  if (!userData?.user || !settings) return json({ error: 'Izdajatelj ni bil najden — najprej ga shranite.' }, 400);
   const premise: FursPremise = {
     premiseId: settings.premise_code as string,
     cadastralNumber: int(body.cadastralNumber),
@@ -65,12 +71,12 @@ Deno.serve(async (req) => {
   ].filter(Boolean);
   if (missing.length) return json({ error: `Manjka ali ni pravilno: ${missing.join(', ')}.` }, 400);
 
+  const service = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
+  const creds = await issuerCredentials(service, settings.id as string);
+  if (!creds) return json({ error: 'Najprej naložite digitalno potrdilo FURS za tega izdajatelja.' }, 400);
+
   try {
-    const result = await registerPremise(
-      Number(Deno.env.get('FURS_TAX_NUMBER')),
-      premise,
-      Number(Deno.env.get('FURS_SOFTWARE_SUPPLIER_TAX_NUMBER'))
-    );
+    const result = await registerPremise(premise, Number(Deno.env.get('FURS_SOFTWARE_SUPPLIER_TAX_NUMBER')), creds);
     if (!result.ok) {
       return json({ error: `FURS je zavrnil prijavo: ${[result.errorCode, result.errorMessage].filter(Boolean).join(' ')}` }, 502);
     }
@@ -78,8 +84,8 @@ Deno.serve(async (req) => {
     return json({ error: `FURS ni dosegljiv: ${e instanceof Error ? e.message : String(e)}` }, 502);
   }
 
-  const service = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
   const { error } = await service.from('furs_premises').upsert({
+    issuer_id: settings.id,
     practice_id: settings.practice_id,
     premise_code: premise.premiseId,
     cadastral_number: premise.cadastralNumber,

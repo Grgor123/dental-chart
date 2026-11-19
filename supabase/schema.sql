@@ -3708,7 +3708,9 @@ begin
   if v_note is not null and length(v_note) > 20000 then
     raise exception 'Zapis obiska je predolg.' using errcode = '22023';
   end if;
-  if v_note is null and not exists (select 1 from public.tooth_records where visit_id = p_visit_id) then
+  if v_note is null
+     and not exists (select 1 from public.tooth_records where visit_id = p_visit_id)
+     and not exists (select 1 from public.material_usages where visit_id = p_visit_id) then
     raise exception 'Obisk nima vpisov — ni česa podpisati.' using errcode = '22023';
   end if;
   update public.visits
@@ -4855,3 +4857,1017 @@ as $$
 $$;
 alter table public.patients add constraint patients_dentition_valid check (public.valid_dentition(dentition));
 
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/063_material_traceability.sql.
+-- ---------------------------------------------------------------------------
+-- Materials and medical devices (MDR/IVDR traceability, ZMedPri-1; Gregor,
+-- 2026-11-18; roadmap item 3).
+--
+--   material_products  the practice's own catalogue: a product code read from
+--                      a UDI barcode (GS1 GTIN, or HIBC LIC+PCN) and the name
+--                      staff gave it the first time it was scanned.
+--                      track_mdr = MDR data is recorded for it on patients
+--                      (otherwise it's only stock: FEFO and expiry warnings).
+--                      single_use = one package per patient (implant, bone
+--                      graft, membrane): used up when recorded on a patient.
+--   material_items     stock — one row per physical package, common to the
+--                      whole clinic: scanned on arrival (in_stock), scanned
+--                      again when opened (open, in the room — ordinacija —
+--                      where it'll be used; null = the practice has no rooms),
+--                      used up / discarded. Opening a package closes the
+--                      previously open package of the same product in the
+--                      same room, so each room has one current lot.
+--   material_usages    a package used in a visit: picked from the room's open
+--                      packages, or scanned at the patient. Lot, serial and
+--                      expiry are copied from the stock package. Locked
+--                      together with its visit once the visit is signed. A
+--                      recall ("which patients got lot X?") is a search on
+--                      product code + lot.
+--   material_settings  mdr_enabled (off = stock only, nothing recorded on
+--                      patients); expiry notifications: how many days ahead, email on/off
+--                      and recipient; the daily job marks each package once
+--                      when it enters the warning window and once when it
+--                      expires (Edge Function send-material-expiry).
+--   invoices.materials snapshot of the materials listed on an invoice
+--                      (written while a draft, frozen on issue like the rest).
+--
+-- Additive.
+
+-- ---------------------------------------------------------------- Catalogue
+create table public.material_products (
+  id uuid primary key default gen_random_uuid(),
+  practice_id uuid not null references public.practices(id),
+  code_type text not null check (code_type in ('gs1', 'hibc')),
+  product_code text not null check (length(product_code) between 1 and 40),
+  name text not null check (length(trim(name)) between 1 and 200),
+  track_mdr boolean not null default true,
+  single_use boolean not null default false,
+  created_at timestamptz not null default now(),
+  unique (practice_id, code_type, product_code)
+);
+alter table public.material_products enable row level security;
+create policy material_products_select on public.material_products for select
+  using (practice_id = public.current_practice_id());
+create policy material_products_insert on public.material_products for insert
+  with check (practice_id = public.current_practice_id());
+create policy material_products_update on public.material_products for update
+  using (practice_id = public.current_practice_id())
+  with check (practice_id = public.current_practice_id());
+create policy material_products_delete on public.material_products for delete
+  using (practice_id = public.current_practice_id());
+
+-- ---------------------------------------------------------------- Stock
+create table public.material_items (
+  id uuid primary key default gen_random_uuid(),
+  practice_id uuid not null references public.practices(id),
+  product_id uuid not null references public.material_products(id),
+  code_type text not null check (code_type in ('gs1', 'hibc')),
+  product_code text not null check (length(product_code) between 1 and 40),
+  lot text check (lot is null or length(lot) <= 40),
+  serial text check (serial is null or length(serial) <= 40),
+  expiry_date date,
+  production_date date,
+  raw_code text not null check (length(raw_code) between 1 and 300),
+  status text not null default 'in_stock' check (status in ('in_stock', 'open', 'used_up', 'discarded')),
+  room_id uuid references public.rooms(id) on delete set null,
+  received_at timestamptz not null default now(),
+  received_by_name text,
+  opened_at timestamptz,
+  opened_by_name text,
+  closed_at timestamptz,
+  closed_by_name text,
+  -- Set by the expiry job (service role) so each package is reported once.
+  expiry_warned_at timestamptz,
+  expired_warned_at timestamptz
+);
+create index material_items_status_idx on public.material_items(practice_id, status, product_id, expiry_date);
+create index material_items_code_idx on public.material_items(practice_id, product_code, lot);
+
+-- Product and room must belong to the practice; who received / opened /
+-- closed it and when is stamped here, never taken from the browser.
+create or replace function public.prepare_material_item()
+returns trigger
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+begin
+  if not exists (select 1 from public.material_products where id = new.product_id and practice_id = new.practice_id) then
+    raise exception 'Izdelek ne pripada tej ordinaciji.' using errcode = '42501';
+  end if;
+  if new.room_id is not null and not exists (select 1 from public.rooms where id = new.room_id and practice_id = new.practice_id) then
+    raise exception 'Ordinacija ne pripada tej ordinaciji.' using errcode = '42501';
+  end if;
+  if tg_op = 'INSERT' then
+    new.received_at := now();
+    new.received_by_name := public.current_user_display_name();
+    new.expiry_warned_at := null;
+    new.expired_warned_at := null;
+    if new.status = 'in_stock' then
+      new.opened_at := null; new.opened_by_name := null; new.closed_at := null; new.closed_by_name := null;
+    end if;
+  else
+    if new.practice_id <> old.practice_id then
+      raise exception 'Paketa ni mogoče prestaviti v drugo ordinacijo.' using errcode = '42501';
+    end if;
+    new.received_at := old.received_at;
+    new.received_by_name := old.received_by_name;
+    -- The package's identity never changes once received.
+    new.product_id := old.product_id; new.code_type := old.code_type; new.product_code := old.product_code;
+    new.lot := old.lot; new.serial := old.serial; new.expiry_date := old.expiry_date;
+    new.production_date := old.production_date; new.raw_code := old.raw_code;
+    if auth.uid() is not null then
+      new.expiry_warned_at := old.expiry_warned_at;
+      new.expired_warned_at := old.expired_warned_at;
+    end if;
+  end if;
+  -- Status stamps.
+  if new.status = 'in_stock' then
+    new.opened_at := null; new.opened_by_name := null; new.closed_at := null; new.closed_by_name := null;
+  elsif new.status = 'open' then
+    if tg_op = 'INSERT' or old.status <> 'open' then
+      new.opened_at := now();
+      new.opened_by_name := public.current_user_display_name();
+    else
+      new.opened_at := old.opened_at; new.opened_by_name := old.opened_by_name;
+    end if;
+    new.closed_at := null; new.closed_by_name := null;
+  else
+    if tg_op = 'INSERT' or old.status not in ('used_up', 'discarded') then
+      new.closed_at := now();
+      new.closed_by_name := public.current_user_display_name();
+    else
+      new.closed_at := old.closed_at; new.closed_by_name := old.closed_by_name;
+    end if;
+    if tg_op = 'UPDATE' then
+      new.opened_at := old.opened_at; new.opened_by_name := old.opened_by_name;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+create trigger prepare_material_item_trigger
+  before insert or update on public.material_items
+  for each row execute function public.prepare_material_item();
+
+alter table public.material_items enable row level security;
+create policy material_items_select on public.material_items for select
+  using (practice_id = public.current_practice_id());
+create policy material_items_insert on public.material_items for insert
+  with check (practice_id = public.current_practice_id());
+create policy material_items_update on public.material_items for update
+  using (practice_id = public.current_practice_id())
+  with check (practice_id = public.current_practice_id());
+-- Deleting only for a package received by mistake and never used.
+create policy material_items_delete on public.material_items for delete
+  using (practice_id = public.current_practice_id() and status = 'in_stock');
+
+create trigger audit_material_items after insert or update or delete on public.material_items
+  for each row execute function public.audit_row_change();
+
+-- Opens a package in a room: the package that was open there for the same
+-- product is closed as used up (one current lot per product per room).
+-- Returns how many packages were closed.
+create or replace function public.open_material_item(p_item_id uuid, p_room_id uuid)
+returns integer
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+declare
+  v_item public.material_items%rowtype;
+  v_closed integer;
+begin
+  select * into v_item from public.material_items where id = p_item_id for update;
+  if not found or v_item.practice_id is distinct from public.current_practice_id() then
+    raise exception 'Paketa ni mogoče najti.' using errcode = '42501';
+  end if;
+  if v_item.status in ('used_up', 'discarded') then
+    raise exception 'Paket je že porabljen ali zavržen.' using errcode = '22023';
+  end if;
+  if p_room_id is not null and not exists (select 1 from public.rooms where id = p_room_id and practice_id = v_item.practice_id) then
+    raise exception 'Ordinacija ne pripada tej ordinaciji.' using errcode = '42501';
+  end if;
+  update public.material_items
+     set status = 'used_up'
+   where practice_id = v_item.practice_id
+     and product_id = v_item.product_id
+     and room_id is not distinct from p_room_id
+     and status = 'open'
+     and id <> p_item_id;
+  get diagnostics v_closed = row_count;
+  update public.material_items set status = 'open', room_id = p_room_id where id = p_item_id;
+  return v_closed;
+end;
+$$;
+revoke all on function public.open_material_item(uuid, uuid) from public;
+grant execute on function public.open_material_item(uuid, uuid) to authenticated;
+
+-- ---------------------------------------------------------------- Usages
+create table public.material_usages (
+  id uuid primary key default gen_random_uuid(),
+  practice_id uuid not null references public.practices(id),       -- stamped from the visit
+  patient_id uuid not null references public.patients(id) on delete cascade,  -- stamped from the visit
+  visit_id uuid not null references public.visits(id) on delete cascade,
+  item_id uuid references public.material_items(id) on delete set null,  -- the stock package, when known
+  room_id uuid references public.rooms(id) on delete set null,           -- where it was used
+  product_id uuid references public.material_products(id) on delete set null,
+  code_type text not null check (code_type in ('gs1', 'hibc')),
+  product_code text not null check (length(product_code) between 1 and 40),
+  -- The product's name when it was used (kept even if the catalogue changes).
+  product_name text check (product_name is null or length(product_name) <= 200),
+  lot text check (lot is null or length(lot) <= 40),
+  serial text check (serial is null or length(serial) <= 40),
+  expiry_date date,
+  production_date date,
+  raw_code text not null check (length(raw_code) between 1 and 300),
+  teeth text[] not null default '{}' check (cardinality(teeth) <= 32),
+  created_at timestamptz not null default now(),
+  created_by uuid default auth.uid(),
+  created_by_name text
+);
+create index material_usages_visit_idx on public.material_usages(visit_id);
+create index material_usages_patient_idx on public.material_usages(patient_id, created_at desc);
+create index material_usages_recall_idx on public.material_usages(practice_id, product_code, lot);
+create index material_usages_item_idx on public.material_usages(item_id);
+
+-- Stamp practice/patient from the visit and who recorded it; copy the
+-- package's identity from the stock package; refuse a product, package or
+-- room of another practice; lock the row once its visit is signed.
+create or replace function public.prepare_material_usage()
+returns trigger
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+declare
+  v_visit uuid := case when tg_op = 'DELETE' then old.visit_id else new.visit_id end;
+  v_item public.material_items%rowtype;
+begin
+  if exists (select 1 from public.visits where id = v_visit and signed_at is not null)
+     or (tg_op = 'UPDATE' and exists (select 1 from public.visits where id = old.visit_id and signed_at is not null)) then
+    raise exception 'Obisk je podpisan in ga ni mogoče spreminjati — dodajte dopolnilo.' using errcode = '42501';
+  end if;
+  if tg_op = 'DELETE' then
+    return old;
+  end if;
+  if tg_op = 'UPDATE' and new.visit_id <> old.visit_id then
+    raise exception 'Material ni mogoče prestaviti v drug obisk.' using errcode = '42501';
+  end if;
+  select practice_id, patient_id into new.practice_id, new.patient_id from public.visits where id = new.visit_id;
+  if new.practice_id is null then
+    raise exception 'Obiska ni mogoče najti.' using errcode = '42501';
+  end if;
+  if new.item_id is not null then
+    select * into v_item from public.material_items where id = new.item_id;
+    if not found or v_item.practice_id <> new.practice_id then
+      raise exception 'Paket ne pripada tej ordinaciji.' using errcode = '42501';
+    end if;
+    new.product_id := v_item.product_id;
+    new.code_type := v_item.code_type;
+    new.product_code := v_item.product_code;
+    new.lot := v_item.lot;
+    new.serial := v_item.serial;
+    new.expiry_date := v_item.expiry_date;
+    new.production_date := v_item.production_date;
+    new.raw_code := v_item.raw_code;
+  end if;
+  if new.product_id is not null and not exists (
+    select 1 from public.material_products where id = new.product_id and practice_id = new.practice_id
+  ) then
+    raise exception 'Izdelek ne pripada tej ordinaciji.' using errcode = '42501';
+  end if;
+  if new.room_id is not null and not exists (select 1 from public.rooms where id = new.room_id and practice_id = new.practice_id) then
+    raise exception 'Ordinacija ne pripada tej ordinaciji.' using errcode = '42501';
+  end if;
+  if tg_op = 'INSERT' then
+    new.created_at := now();
+    new.created_by := auth.uid();
+    new.created_by_name := public.current_user_display_name();
+  else
+    new.created_at := old.created_at;
+    new.created_by := old.created_by;
+    new.created_by_name := old.created_by_name;
+  end if;
+  return new;
+end;
+$$;
+create trigger prepare_material_usage_trigger
+  before insert or update or delete on public.material_usages
+  for each row execute function public.prepare_material_usage();
+
+alter table public.material_usages enable row level security;
+create policy material_usages_select on public.material_usages for select
+  using (practice_id = public.current_practice_id());
+create policy material_usages_insert on public.material_usages for insert
+  with check (practice_id = public.current_practice_id());
+create policy material_usages_update on public.material_usages for update
+  using (practice_id = public.current_practice_id())
+  with check (practice_id = public.current_practice_id());
+create policy material_usages_delete on public.material_usages for delete
+  using (practice_id = public.current_practice_id());
+
+create trigger audit_material_usages after insert or update or delete on public.material_usages
+  for each row execute function public.audit_row_change();
+
+-- ---------------------------------------------------------------- Expiry notifications
+create table public.material_settings (
+  practice_id uuid primary key references public.practices(id),
+  mdr_enabled boolean not null default true,
+  warn_days integer not null default 30 check (warn_days between 1 and 365),
+  email_enabled boolean not null default true,
+  -- null = practices.contact_email (the reply address on the E-pošta page).
+  email_to text check (email_to is null or email_to ~ '^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$'),
+  updated_at timestamptz not null default now()
+);
+alter table public.material_settings enable row level security;
+create policy material_settings_select on public.material_settings for select
+  using (practice_id = public.current_practice_id());
+create policy material_settings_insert on public.material_settings for insert
+  with check (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner');
+create policy material_settings_update on public.material_settings for update
+  using (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner')
+  with check (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner');
+create policy material_settings_delete on public.material_settings for delete
+  using (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner');
+
+-- Daily at 07:00 Ljubljana (the function checks the hour; pg_cron has no
+-- time zones). Needs the Edge Function send-material-expiry deployed.
+select cron.schedule(
+  'send-material-expiry-hourly',
+  '5 * * * *',
+  $$
+  select net.http_post(
+    url := public.edge_function_url('send-material-expiry'),
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets where name = 'edge_function_service_role_key')
+    ),
+    body := '{}'::jsonb
+  );
+  $$
+);
+
+-- ---------------------------------------------------------------- Invoices
+-- [{name, code, lot, serial, expiry, teeth}] — shown on the printed invoice.
+alter table public.invoices
+  add column materials jsonb check (materials is null or jsonb_typeof(materials) = 'array');
+
+
+-- ---- Izdajatelji (issuers) --------------------------------------------------------
+-- Baked in from supabase/migrations/065_issuers.sql.
+
+-- ---------------------------------------------------------------- Issuers
+create table public.issuers (
+  id uuid primary key default gen_random_uuid(),
+  practice_id uuid not null references public.practices(id),
+  short_name text check (short_name is null or length(trim(short_name)) between 1 and 60),
+  legal_name text,
+  address text,
+  postal_code text,
+  city text,
+  tax_number text,
+  registration_number text,
+  vat_payer boolean not null default true,
+  iban text,
+  bank_name text,
+  premise_code text not null default 'P1',
+  device_code text not null default 'B1',
+  vat_exempt_note text not null default 'Oproščeno plačila DDV po 2. točki 1. odstavka 42. člena ZDDV-1.',
+  payment_due_days integer not null default 8 check (payment_due_days between 0 and 365),
+  footer_note text,
+  phone text,
+  email text,
+  website text,
+  show_phone boolean not null default true,
+  show_email boolean not null default true,
+  show_website boolean not null default true,
+  logo_data_url text check (logo_data_url is null or length(logo_data_url) <= 700000),
+  -- Which payment methods this issuer accepts; the default is preselected.
+  payment_methods text[] not null default array['cash', 'card', 'transfer']
+    check (cardinality(payment_methods) >= 1 and payment_methods <@ array['cash', 'card', 'transfer']),
+  default_payment_method text not null default 'cash'
+    check (default_payment_method in ('cash', 'card', 'transfer')),
+  is_default boolean not null default false,
+  archived_at timestamptz,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (default_payment_method = any (payment_methods)),
+  check (not (is_default and archived_at is not null))
+);
+create index issuers_practice_id_idx on public.issuers(practice_id);
+create unique index issuers_one_default_idx on public.issuers(practice_id) where is_default;
+
+-- The default flag only moves through set_default_issuer(); the first issuer
+-- of a practice becomes the default by itself.
+create or replace function public.prepare_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if coalesce(current_setting('app.issuer_default_change', true), '') <> 'on' then
+    if tg_op = 'INSERT' then
+      new.is_default := not exists (select 1 from public.issuers where practice_id = new.practice_id and is_default);
+    else
+      new.is_default := old.is_default;
+    end if;
+  end if;
+  if tg_op = 'UPDATE' and new.practice_id <> old.practice_id then
+    raise exception 'issuer_practice_immutable' using errcode = '42501';
+  end if;
+  if new.is_default and new.archived_at is not null then
+    raise exception 'issuer_default_cannot_be_archived' using errcode = '22023';
+  end if;
+  new.updated_at := now();
+  return new;
+end;
+$$;
+create trigger prepare_issuer_trigger
+  before insert or update on public.issuers
+  for each row execute function public.prepare_issuer();
+
+alter table public.issuers enable row level security;
+create policy issuers_select on public.issuers for select
+  using (practice_id = public.current_practice_id());
+create policy issuers_insert on public.issuers for insert
+  with check (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner');
+create policy issuers_update on public.issuers for update
+  using (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner')
+  with check (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner');
+create policy issuers_delete on public.issuers for delete
+  using (practice_id = public.current_practice_id() and public.current_practice_role() = 'owner' and not is_default);
+
+create or replace function public.set_default_issuer(p_issuer_id uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v public.issuers;
+begin
+  select * into v from public.issuers where id = p_issuer_id and practice_id = public.current_practice_id() for update;
+  if v.id is null then raise exception 'issuer_not_found' using errcode = '42501'; end if;
+  if public.current_practice_role() is distinct from 'owner' then raise exception 'owner_only' using errcode = '42501'; end if;
+  if v.archived_at is not null then raise exception 'issuer_archived' using errcode = '22023'; end if;
+  perform set_config('app.issuer_default_change', 'on', true);
+  update public.issuers set is_default = false where practice_id = v.practice_id and is_default and id <> v.id;
+  update public.issuers set is_default = true where id = v.id;
+  perform set_config('app.issuer_default_change', 'off', true);
+end;
+$$;
+revoke all on function public.set_default_issuer(uuid) from public;
+grant execute on function public.set_default_issuer(uuid) to authenticated;
+
+-- ---------------------------------------------------------------- invoice_settings ⇄ default issuer
+-- issuers → invoice_settings (for code that still reads invoice_settings).
+create or replace function public.mirror_default_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if coalesce(current_setting('app.issuer_sync', true), '') = 'on' or not new.is_default then
+    return null;
+  end if;
+  perform set_config('app.issuer_sync', 'on', true);
+  insert into public.invoice_settings (
+    practice_id, legal_name, address, postal_code, city, tax_number, registration_number, vat_payer, iban, bank_name,
+    premise_code, device_code, vat_exempt_note, payment_due_days, footer_note, phone, email, website,
+    show_phone, show_email, show_website, logo_data_url, updated_at
+  ) values (
+    new.practice_id, new.legal_name, new.address, new.postal_code, new.city, new.tax_number, new.registration_number,
+    new.vat_payer, new.iban, new.bank_name, new.premise_code, new.device_code, new.vat_exempt_note, new.payment_due_days,
+    new.footer_note, new.phone, new.email, new.website, new.show_phone, new.show_email, new.show_website,
+    new.logo_data_url, now()
+  )
+  on conflict (practice_id) do update set
+    legal_name = excluded.legal_name, address = excluded.address, postal_code = excluded.postal_code,
+    city = excluded.city, tax_number = excluded.tax_number, registration_number = excluded.registration_number,
+    vat_payer = excluded.vat_payer, iban = excluded.iban, bank_name = excluded.bank_name,
+    premise_code = excluded.premise_code, device_code = excluded.device_code,
+    vat_exempt_note = excluded.vat_exempt_note, payment_due_days = excluded.payment_due_days,
+    footer_note = excluded.footer_note, phone = excluded.phone, email = excluded.email, website = excluded.website,
+    show_phone = excluded.show_phone, show_email = excluded.show_email, show_website = excluded.show_website,
+    logo_data_url = excluded.logo_data_url, updated_at = now();
+  perform set_config('app.issuer_sync', 'off', true);
+  return null;
+end;
+$$;
+create trigger mirror_default_issuer_trigger
+  after insert or update on public.issuers
+  for each row execute function public.mirror_default_issuer();
+
+-- invoice_settings → default issuer (an older app version saving its settings).
+create or replace function public.sync_settings_to_default_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if coalesce(current_setting('app.issuer_sync', true), '') = 'on' then
+    return null;
+  end if;
+  perform set_config('app.issuer_sync', 'on', true);
+  update public.issuers set
+    legal_name = new.legal_name, address = new.address, postal_code = new.postal_code, city = new.city,
+    tax_number = new.tax_number, registration_number = new.registration_number, vat_payer = new.vat_payer,
+    iban = new.iban, bank_name = new.bank_name, premise_code = new.premise_code, device_code = new.device_code,
+    vat_exempt_note = new.vat_exempt_note, payment_due_days = new.payment_due_days, footer_note = new.footer_note,
+    phone = new.phone, email = new.email, website = new.website, show_phone = new.show_phone,
+    show_email = new.show_email, show_website = new.show_website, logo_data_url = new.logo_data_url
+  where practice_id = new.practice_id and is_default;
+  if not found then
+    insert into public.issuers (
+      practice_id, legal_name, address, postal_code, city, tax_number, registration_number, vat_payer, iban, bank_name,
+      premise_code, device_code, vat_exempt_note, payment_due_days, footer_note, phone, email, website,
+      show_phone, show_email, show_website, logo_data_url
+    ) values (
+      new.practice_id, new.legal_name, new.address, new.postal_code, new.city, new.tax_number, new.registration_number,
+      new.vat_payer, new.iban, new.bank_name, new.premise_code, new.device_code, new.vat_exempt_note,
+      new.payment_due_days, new.footer_note, new.phone, new.email, new.website, new.show_phone, new.show_email,
+      new.show_website, new.logo_data_url
+    );
+  end if;
+  perform set_config('app.issuer_sync', 'off', true);
+  return null;
+end;
+$$;
+create trigger sync_settings_to_default_issuer_trigger
+  after insert or update on public.invoice_settings
+  for each row execute function public.sync_settings_to_default_issuer();
+
+-- Existing settings → each practice's default issuer.
+insert into public.issuers (
+  practice_id, legal_name, address, postal_code, city, tax_number, registration_number, vat_payer, iban, bank_name,
+  premise_code, device_code, vat_exempt_note, payment_due_days, footer_note, phone, email, website,
+  show_phone, show_email, show_website, logo_data_url
+)
+select practice_id, legal_name, address, postal_code, city, tax_number, registration_number, vat_payer, iban, bank_name,
+       premise_code, device_code, vat_exempt_note, payment_due_days, footer_note, phone, email, website,
+       show_phone, show_email, show_website, logo_data_url
+from public.invoice_settings;
+
+-- ---------------------------------------------------------------- Invoices
+alter table public.invoices add column issuer_id uuid references public.issuers(id);
+create index invoices_issuer_id_idx on public.invoices(issuer_id);
+
+-- Assigning existing invoices touches issued ones too, so the guard and audit
+-- triggers are switched off for this one statement.
+alter table public.invoices disable trigger user;
+update public.invoices i set issuer_id = x.id
+  from public.issuers x
+ where x.practice_id = i.practice_id and x.is_default and i.issuer_id is null;
+alter table public.invoices enable trigger user;
+
+-- Numbers are unique per issuer now (two issuers may both use P1-B1).
+drop index if exists public.invoices_number_idx;
+create unique index invoices_issuer_number_idx
+  on public.invoices(issuer_id, premise_code, year, sequence_number) where sequence_number is not null;
+
+-- No issuer given → the practice's default. A draft may move to another
+-- (active) issuer of the same practice; an issued invoice can't (guard_invoice).
+-- A new draft starts with its issuer's default payment method; a draft moved
+-- to another issuer gets that one's default when its own isn't accepted.
+create or replace function public.set_invoice_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v public.issuers;
+begin
+  if new.issuer_id is null then
+    select id into new.issuer_id from public.issuers where practice_id = new.practice_id and is_default;
+  elsif tg_op = 'INSERT' or new.issuer_id is distinct from old.issuer_id then
+    if not exists (
+      select 1 from public.issuers
+       where id = new.issuer_id and practice_id = new.practice_id
+         and (archived_at is null or public.invoice_issuing_in_progress())
+    ) then
+      raise exception 'issuer_not_in_practice' using errcode = '42501';
+    end if;
+  end if;
+  if new.status = 'draft' and new.kind = 'invoice' and new.issuer_id is not null
+     and (tg_op = 'INSERT' or new.issuer_id is distinct from old.issuer_id) then
+    select * into v from public.issuers where id = new.issuer_id;
+    if tg_op = 'INSERT' or not (new.payment_method = any (v.payment_methods)) then
+      new.payment_method := v.default_payment_method;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+create trigger zz_set_invoice_issuer_trigger
+  before insert or update of issuer_id, practice_id on public.invoices
+  for each row execute function public.set_invoice_issuer();
+
+-- ---------------------------------------------------------------- Price list
+alter table public.services add column issuer_id uuid references public.issuers(id);
+create index services_issuer_id_idx on public.services(issuer_id);
+update public.services s set issuer_id = x.id
+  from public.issuers x
+ where x.practice_id = s.practice_id and x.is_default and s.issuer_id is null;
+
+create or replace function public.set_service_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.issuer_id is null then
+    select id into new.issuer_id from public.issuers where practice_id = new.practice_id and is_default;
+  elsif not exists (select 1 from public.issuers where id = new.issuer_id and practice_id = new.practice_id) then
+    raise exception 'issuer_not_in_practice' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+create trigger set_service_issuer_trigger
+  before insert or update of issuer_id on public.services
+  for each row execute function public.set_service_issuer();
+
+-- A line from the price list must belong to the invoice's issuer.
+create or replace function public.check_invoice_line_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_service_issuer uuid;
+  v_invoice_issuer uuid;
+begin
+  if new.service_id is null then return new; end if;
+  select issuer_id into v_service_issuer from public.services where id = new.service_id;
+  select issuer_id into v_invoice_issuer from public.invoices where id = new.invoice_id;
+  if v_service_issuer is not null and v_invoice_issuer is not null and v_service_issuer <> v_invoice_issuer then
+    raise exception 'invoice_line_wrong_issuer' using errcode = '22023';
+  end if;
+  return new;
+end;
+$$;
+create trigger z_check_invoice_line_issuer_trigger
+  before insert or update of service_id, invoice_id on public.invoice_lines
+  for each row execute function public.check_invoice_line_issuer();
+
+-- ---------------------------------------------------------------- Numbering
+-- RLS on, no policies: only the issuing function touches it.
+create table public.issuer_invoice_sequences (
+  issuer_id uuid not null references public.issuers(id),
+  premise_code text not null,
+  year integer not null,
+  last_number integer not null,
+  primary key (issuer_id, premise_code, year)
+);
+alter table public.issuer_invoice_sequences enable row level security;
+
+insert into public.issuer_invoice_sequences (issuer_id, premise_code, year, last_number)
+select x.id, s.premise_code, s.year, s.last_number
+  from public.invoice_sequences s
+  join public.issuers x on x.practice_id = s.practice_id and x.is_default;
+
+-- ---------------------------------------------------------------- FURS premises
+alter table public.furs_premises add column issuer_id uuid references public.issuers(id);
+update public.furs_premises f set issuer_id = x.id
+  from public.issuers x
+ where x.practice_id = f.practice_id and x.is_default and f.issuer_id is null;
+
+create or replace function public.set_furs_premise_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.issuer_id is null then
+    select id into new.issuer_id from public.issuers where practice_id = new.practice_id and is_default;
+  end if;
+  return new;
+end;
+$$;
+create trigger set_furs_premise_issuer_trigger
+  before insert or update on public.furs_premises
+  for each row execute function public.set_furs_premise_issuer();
+
+-- ---------------------------------------------------------------- Issuing
+create or replace function public.issue_invoice_internal(p_invoice_id uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  inv public.invoices;
+  s public.issuers;
+  p public.patients;
+  v_now timestamptz := now();
+  v_year integer;
+  v_number integer;
+  v_total numeric(12,2);
+  v_breakdown jsonb;
+begin
+  select * into inv from public.invoices where id = p_invoice_id for update;
+  if inv.id is null then raise exception 'invoice_not_found'; end if;
+  if inv.status <> 'draft' then raise exception 'invoice_not_draft'; end if;
+  if not exists (select 1 from public.invoice_lines where invoice_id = inv.id) then
+    raise exception 'invoice_no_lines';
+  end if;
+
+  select * into s from public.issuers
+   where id = coalesce(inv.issuer_id, (select id from public.issuers where practice_id = inv.practice_id and is_default))
+     and practice_id = inv.practice_id;
+  if s.id is null or coalesce(trim(s.legal_name), '') = '' or coalesce(trim(s.tax_number), '') = '' then
+    raise exception 'invoice_settings_incomplete';
+  end if;
+  if inv.kind = 'invoice' and not (inv.payment_method = any (s.payment_methods)) then
+    raise exception 'payment_method_not_allowed';
+  end if;
+  if exists (
+    select 1 from public.invoice_lines l join public.services sv on sv.id = l.service_id
+     where l.invoice_id = inv.id and sv.issuer_id is not null and sv.issuer_id <> s.id
+  ) then
+    raise exception 'invoice_line_wrong_issuer';
+  end if;
+  select * into p from public.patients where id = inv.patient_id;
+  -- A payer must be known: entered on the draft, or the linked patient.
+  if coalesce(trim(inv.buyer ->> 'name'), '') = '' and p.id is null then
+    raise exception 'invoice_no_buyer';
+  end if;
+
+  perform set_config('app.invoice_issuing', 'on', true);
+
+  -- Gapless per issuer: the upsert takes a row lock, so two invoices issued at
+  -- the same moment on two computers queue up rather than share a number.
+  v_year := extract(year from (v_now at time zone 'Europe/Ljubljana'))::integer;
+  insert into public.issuer_invoice_sequences (issuer_id, premise_code, year, last_number)
+  values (s.id, s.premise_code, v_year, 1)
+  on conflict (issuer_id, premise_code, year)
+    do update set last_number = public.issuer_invoice_sequences.last_number + 1
+  returning last_number into v_number;
+
+  -- Totals from the lines (line_total_eur is already server-computed).
+  -- Prices include VAT: vat = gross * rate / (100 + rate).
+  select coalesce(sum(line_total_eur), 0) into v_total from public.invoice_lines where invoice_id = inv.id;
+  select coalesce(jsonb_agg(jsonb_build_object('rate', rate, 'gross', gross, 'vat', vat, 'net', gross - vat) order by rate), '[]'::jsonb)
+    into v_breakdown
+  from (
+    select vat_rate as rate, sum(line_total_eur) as gross,
+           round(sum(line_total_eur) * vat_rate / (100 + vat_rate), 2) as vat
+    from public.invoice_lines where invoice_id = inv.id group by vat_rate
+  ) g;
+
+  update public.invoices set
+    status = 'issued',
+    issuer_id = s.id,
+    premise_code = s.premise_code,
+    device_code = s.device_code,
+    year = v_year,
+    sequence_number = v_number,
+    number = s.premise_code || '-' || s.device_code || '-' || v_number,
+    issued_at = v_now,
+    issued_by = auth.uid(),
+    issued_by_email = auth.jwt() ->> 'email',
+    due_date = case when inv.payment_method = 'transfer'
+                    then (v_now at time zone 'Europe/Ljubljana')::date + s.payment_due_days end,
+    -- Cash/card are settled on the spot; so is a credit note.
+    paid_at = case when inv.payment_method in ('cash','card') or inv.kind = 'credit_note' then v_now end,
+    -- The logo is left out of the snapshot (it's an image, and copying it into
+    -- every invoice row would bloat the table); prints use the issuer's
+    -- current logo.
+    issuer = to_jsonb(s) - 'id' - 'practice_id' - 'created_at' - 'updated_at' - 'logo_data_url'
+             - 'payment_methods' - 'default_payment_method' - 'is_default' - 'archived_at' - 'sort_order',
+    buyer = coalesce(inv.buyer, jsonb_build_object(
+      'name', trim(p.first_name || ' ' || p.last_name),
+      'address', p.address,
+      'postal_code', p.postal_code,
+      'city', p.city,
+      'tax_number', nullif(trim(inv.buyer_tax_number), ''))),
+    total_eur = v_total,
+    vat_breakdown = v_breakdown
+  where id = inv.id;
+
+  perform set_config('app.invoice_issuing', 'off', true);
+end;
+$$;
+revoke execute on function public.issue_invoice_internal(uuid) from public, anon, authenticated;
+
+-- A credit note is issued by the same issuer as the invoice it cancels.
+create or replace function public.cancel_invoice(p_invoice_id uuid)
+returns uuid language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  orig public.invoices;
+  v_new uuid;
+begin
+  select * into orig from public.invoices
+  where id = p_invoice_id and practice_id = public.current_practice_id()
+  for update;
+  if orig.id is null then raise exception 'invoice_not_found'; end if;
+  if orig.status <> 'issued' or orig.kind <> 'invoice' then raise exception 'invoice_not_cancellable'; end if;
+  if orig.cancelled_at is not null then raise exception 'invoice_already_cancelled'; end if;
+
+  perform set_config('app.invoice_issuing', 'on', true);
+
+  insert into public.invoices (practice_id, patient_id, appointment_id, kind, original_invoice_id, service_date, payment_method, buyer, note, issuer_id)
+  values (orig.practice_id, orig.patient_id, orig.appointment_id, 'credit_note', orig.id, orig.service_date, orig.payment_method, orig.buyer,
+          'Storno računa ' || orig.number, orig.issuer_id)
+  returning id into v_new;
+
+  insert into public.invoice_lines (invoice_id, position, service_id, code, name, unit, vat_rate, tooth_fdi, quantity, unit_price_eur, discount_percent, performed_service_id)
+  select v_new, position, service_id, code, name, unit, vat_rate, tooth_fdi, -quantity, unit_price_eur, discount_percent, performed_service_id
+  from public.invoice_lines where invoice_id = orig.id;
+
+  perform public.issue_invoice_internal(v_new);
+
+  perform set_config('app.invoice_issuing', 'on', true);
+  update public.invoices set cancelled_at = now() where id = orig.id;
+  perform set_config('app.invoice_issuing', 'off', true);
+  return v_new;
+end;
+$$;
+revoke execute on function public.cancel_invoice(uuid) from public, anon;
+grant execute on function public.cancel_invoice(uuid) to authenticated;
+
+
+-- ---- FURS per issuer (certificates, premises) ---------------------------------------
+-- Baked in from supabase/migrations/066_issuer_furs.sql.
+
+-- ---------------------------------------------------------------- Certificates
+create table public.issuer_furs_certificates (
+  issuer_id uuid primary key references public.issuers(id),
+  practice_id uuid not null references public.practices(id),
+  subject text not null,          -- RFC 2253, as FURS expects in the JWS header
+  issuer_name text not null,      -- RFC 2253
+  serial text not null check (serial ~ '^[0-9]+$'),  -- decimal
+  tax_number text not null,       -- the tax number the certificate was issued for
+  valid_from timestamptz,
+  valid_to timestamptz,
+  secret_id uuid not null,        -- vault.secrets row holding certificate + key
+  uploaded_at timestamptz not null default now(),
+  uploaded_by uuid references auth.users(id)
+);
+alter table public.issuer_furs_certificates enable row level security;
+-- Read-only for the practice (public certificate details); only the
+-- furs-certificate function (service role) writes.
+create policy issuer_furs_certificates_select on public.issuer_furs_certificates for select
+  using (practice_id = public.current_practice_id());
+
+-- Stores (or replaces) an issuer's certificate + key in Vault. Service role only.
+create or replace function public.set_issuer_furs_certificate(
+  p_issuer_id uuid,
+  p_secret text,
+  p_subject text,
+  p_issuer_name text,
+  p_serial text,
+  p_tax_number text,
+  p_valid_from timestamptz,
+  p_valid_to timestamptz,
+  p_user uuid
+)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_practice uuid;
+  v_secret uuid;
+begin
+  select practice_id into v_practice from public.issuers where id = p_issuer_id;
+  if v_practice is null then raise exception 'issuer_not_found'; end if;
+  select secret_id into v_secret from public.issuer_furs_certificates where issuer_id = p_issuer_id;
+  if v_secret is null then
+    v_secret := vault.create_secret(p_secret, 'furs_certificate_' || p_issuer_id::text, 'FURS certificate + key of an issuer');
+  else
+    perform vault.update_secret(v_secret, p_secret);
+  end if;
+  insert into public.issuer_furs_certificates (issuer_id, practice_id, subject, issuer_name, serial, tax_number, valid_from, valid_to, secret_id, uploaded_at, uploaded_by)
+  values (p_issuer_id, v_practice, p_subject, p_issuer_name, p_serial, p_tax_number, p_valid_from, p_valid_to, v_secret, now(), p_user)
+  on conflict (issuer_id) do update set
+    subject = excluded.subject, issuer_name = excluded.issuer_name, serial = excluded.serial,
+    tax_number = excluded.tax_number, valid_from = excluded.valid_from, valid_to = excluded.valid_to,
+    secret_id = excluded.secret_id, uploaded_at = now(), uploaded_by = excluded.uploaded_by;
+end;
+$$;
+revoke all on function public.set_issuer_furs_certificate(uuid, text, text, text, text, text, timestamptz, timestamptz, uuid) from public, anon, authenticated;
+grant execute on function public.set_issuer_furs_certificate(uuid, text, text, text, text, text, timestamptz, timestamptz, uuid) to service_role;
+
+-- Reads an issuer's certificate + key from Vault (null = none uploaded). Service role only.
+create or replace function public.get_issuer_furs_certificate(p_issuer_id uuid)
+returns text language sql stable security definer set search_path = public, pg_temp as $$
+  select s.decrypted_secret
+    from public.issuer_furs_certificates c
+    join vault.decrypted_secrets s on s.id = c.secret_id
+   where c.issuer_id = p_issuer_id;
+$$;
+revoke all on function public.get_issuer_furs_certificate(uuid) from public, anon, authenticated;
+grant execute on function public.get_issuer_furs_certificate(uuid) to service_role;
+
+-- ---------------------------------------------------------------- Premises per issuer
+update public.furs_premises f set issuer_id = x.id
+  from public.issuers x
+ where x.practice_id = f.practice_id and x.is_default and f.issuer_id is null;
+alter table public.furs_premises alter column issuer_id set not null;
+alter table public.furs_premises drop constraint furs_premises_pkey;
+alter table public.furs_premises add primary key (issuer_id, premise_code);
+create index if not exists furs_premises_practice_idx on public.furs_premises(practice_id);
+
+-- ---------------------------------------------------------------- ZZZS per issuer
+-- The ZZZS šifrant is for dental services, so it's switched on per issuer
+-- (Nastavitve → Cenik → that issuer). invoice_settings.use_zzzs_sifrant
+-- stays as "any issuer uses it" (chart → invoice links read it).
+alter table public.issuers add column use_zzzs_sifrant boolean not null default false;
+update public.issuers i set use_zzzs_sifrant = s.use_zzzs_sifrant
+  from public.invoice_settings s
+ where s.practice_id = i.practice_id and i.is_default;
+
+
+-- ---- One bill, several invoices -------------------------------------------------
+-- Baked in from supabase/migrations/067_split_bill.sql.
+
+alter table public.invoices add column bill_id uuid;
+create index invoices_bill_id_idx on public.invoices(bill_id) where bill_id is not null;
+
+-- A DRAFT may now hold other issuers' price-list items (issue_bill() splits
+-- them); a line of another issuer on an issued invoice is still refused
+-- (issue_invoice_internal checks it too).
+create or replace function public.check_invoice_line_issuer()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_service_issuer uuid;
+  v_invoice_issuer uuid;
+  v_status text;
+begin
+  if new.service_id is null then return new; end if;
+  select issuer_id into v_service_issuer from public.services where id = new.service_id;
+  select issuer_id, status into v_invoice_issuer, v_status from public.invoices where id = new.invoice_id;
+  if v_status = 'draft' then return new; end if;
+  if v_service_issuer is not null and v_invoice_issuer is not null and v_service_issuer <> v_invoice_issuer then
+    raise exception 'invoice_line_wrong_issuer' using errcode = '22023';
+  end if;
+  return new;
+end;
+$$;
+
+-- Issues a draft — split per issuer when it holds several issuers' items.
+-- p_methods: {"<issuer id>": "cash" | "card" | "transfer"} for the issuers
+-- whose payment method differs from the draft's own (missing = the draft's
+-- method when that issuer accepts it, else that issuer's default).
+-- Returns the issued invoice ids, the draft's own first. A draft with only
+-- another issuer's items simply becomes that issuer's invoice.
+create or replace function public.issue_bill(p_invoice_id uuid, p_methods jsonb default '{}'::jsonb)
+returns uuid[] language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  inv public.invoices;
+  v_main_issuer uuid;
+  v_other uuid;
+  v_bill uuid;
+  v_new uuid;
+  v_ids uuid[] := array[]::uuid[];
+  v_method text;
+  v_issuer public.issuers;
+begin
+  select * into inv from public.invoices
+   where id = p_invoice_id and practice_id = public.current_practice_id()
+   for update;
+  if inv.id is null then raise exception 'invoice_not_found'; end if;
+  if inv.status <> 'draft' then raise exception 'invoice_not_draft'; end if;
+  v_main_issuer := coalesce(inv.issuer_id, (select id from public.issuers where practice_id = inv.practice_id and is_default));
+
+  -- Nothing would stay with the draft's own issuer (only another issuer's
+  -- items): the draft simply becomes that issuer's invoice.
+  if not exists (
+    select 1 from public.invoice_lines l left join public.services sv on sv.id = l.service_id
+     where l.invoice_id = inv.id and (sv.issuer_id is null or sv.issuer_id = v_main_issuer)
+  ) then
+    select sv.issuer_id into v_main_issuer
+      from public.invoice_lines l join public.services sv on sv.id = l.service_id
+     where l.invoice_id = inv.id
+     order by l.position limit 1;
+    if v_main_issuer is null then raise exception 'invoice_no_lines'; end if;
+    update public.invoices set issuer_id = v_main_issuer where id = inv.id;  -- the trigger fixes the payment method
+    select payment_method into inv.payment_method from public.invoices where id = inv.id;
+  end if;
+
+  -- The draft's own payment method, if one was given for its issuer.
+  if p_methods ? v_main_issuer::text then
+    perform set_config('app.invoice_issuing', 'on', true);
+    update public.invoices set payment_method = p_methods ->> v_main_issuer::text where id = inv.id;
+    perform set_config('app.invoice_issuing', 'off', true);
+    inv.payment_method := p_methods ->> v_main_issuer::text;
+  end if;
+
+  for v_other in
+    select distinct sv.issuer_id
+      from public.invoice_lines l
+      join public.services sv on sv.id = l.service_id
+     where l.invoice_id = inv.id and sv.issuer_id is not null and sv.issuer_id <> v_main_issuer
+  loop
+    select * into v_issuer from public.issuers where id = v_other and practice_id = inv.practice_id;
+    if v_issuer.id is null then raise exception 'issuer_not_in_practice'; end if;
+    v_bill := coalesce(v_bill, gen_random_uuid());
+    v_method := coalesce(
+      p_methods ->> v_other::text,
+      case when inv.payment_method = any (v_issuer.payment_methods) then inv.payment_method end,
+      v_issuer.default_payment_method
+    );
+
+    perform set_config('app.invoice_issuing', 'on', true);
+    insert into public.invoices (practice_id, patient_id, appointment_id, kind, service_date, buyer, buyer_tax_number, issuer_id, bill_id)
+    values (inv.practice_id, inv.patient_id, inv.appointment_id, 'invoice', inv.service_date, inv.buyer, inv.buyer_tax_number, v_other, v_bill)
+    returning id into v_new;
+    -- After the insert: the insert trigger starts a draft on the issuer's default method.
+    update public.invoices set payment_method = v_method where id = v_new;
+
+    insert into public.invoice_lines (invoice_id, position, service_id, code, name, unit, vat_rate, tooth_fdi, quantity, unit_price_eur, discount_percent, performed_service_id, treatment_plan_item_id)
+    select v_new, row_number() over (order by l.position) - 1, l.service_id, l.code, l.name, l.unit, l.vat_rate, l.tooth_fdi, l.quantity, l.unit_price_eur, l.discount_percent, l.performed_service_id, l.treatment_plan_item_id
+      from public.invoice_lines l
+      join public.services sv on sv.id = l.service_id
+     where l.invoice_id = inv.id and sv.issuer_id = v_other;
+    delete from public.invoice_lines l
+     using public.services sv
+     where sv.id = l.service_id and l.invoice_id = inv.id and sv.issuer_id = v_other;
+    perform set_config('app.invoice_issuing', 'off', true);
+
+    v_ids := v_ids || v_new;
+  end loop;
+
+  if v_bill is not null then
+    perform set_config('app.invoice_issuing', 'on', true);
+    update public.invoices set bill_id = v_bill where id = inv.id;
+    perform set_config('app.invoice_issuing', 'off', true);
+  end if;
+
+  -- The draft itself (it always keeps at least one line — see above).
+  perform public.issue_invoice_internal(inv.id);
+  v_ids := array[inv.id] || v_ids;
+
+  foreach v_new in array v_ids loop
+    if v_new <> inv.id then perform public.issue_invoice_internal(v_new); end if;
+  end loop;
+  return v_ids;
+end;
+$$;
+revoke execute on function public.issue_bill(uuid, jsonb) from public, anon;
+grant execute on function public.issue_bill(uuid, jsonb) to authenticated;

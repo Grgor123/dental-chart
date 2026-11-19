@@ -37,11 +37,23 @@ export interface ChartPrintPatient {
   internalRecordNumber?: string | null;
 }
 
+export interface PrintedMaterial {
+  date: string;
+  name: string;
+  code: string;
+  lot: string | null;
+  serial: string | null;
+  expiry: string | null;
+  teeth: string[];
+}
+
 interface ChartPrintSheetProps {
   practiceName: string | null;
   patient: ChartPrintPatient;
   chart: ChartData;
   notesByFdi: Record<string, string>;
+  /** Materials/devices used (MDR, migration 063), newest first. */
+  materials?: PrintedMaterial[];
   /** Called once the browser's print dialog has closed. */
   onDone: () => void;
 }
@@ -64,7 +76,7 @@ function formatDate(iso: string): string {
   return y && m && d ? `${Number(d)}. ${Number(m)}. ${y}` : iso;
 }
 
-export function ChartPrintSheet({ practiceName, patient, chart, notesByFdi, onDone }: ChartPrintSheetProps) {
+export function ChartPrintSheet({ practiceName, patient, chart, notesByFdi, materials = [], onDone }: ChartPrintSheetProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState<{ scale: number; width: number; height: number } | null>(null);
@@ -156,6 +168,37 @@ export function ChartPrintSheet({ practiceName, patient, chart, notesByFdi, onDo
               ))}
             </tbody>
           </table>
+        )}
+        {materials.length > 0 && (
+          <>
+            <h2 className="mb-2 mt-6 text-[13px] font-bold">Uporabljeni materiali in medicinski pripomočki</h2>
+            <table className="text-[11px]">
+              <thead>
+                <tr className="text-left">
+                  <th className="pr-4">Datum</th>
+                  <th className="pr-4">Izdelek</th>
+                  <th className="pr-4">Zob</th>
+                  <th className="pr-4">UDI-DI</th>
+                  <th className="pr-4">LOT</th>
+                  <th className="pr-4">SN</th>
+                  <th>Rok uporabnosti</th>
+                </tr>
+              </thead>
+              <tbody>
+                {materials.map((m, i) => (
+                  <tr key={i} className="align-top">
+                    <td className="pr-4">{formatDate(m.date)}</td>
+                    <td className="pr-4">{m.name}</td>
+                    <td className="pr-4">{m.teeth.join(', ')}</td>
+                    <td className="pr-4">{m.code}</td>
+                    <td className="pr-4">{m.lot ?? ''}</td>
+                    <td className="pr-4">{m.serial ?? ''}</td>
+                    <td>{m.expiry ? formatDate(m.expiry) : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
       </div>
     </div>,

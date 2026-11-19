@@ -1,6 +1,7 @@
 // Business premise registration (prijava poslovnega prostora) — every fiscal
 // invoice names a premise (P1) that must first be registered with FURS.
 // Endpoint: POST {base}/invoices/register, body {"token": <JWS>}.
+import type { FursCredentials } from './credentials.ts';
 import { fursPost } from './client.ts';
 import { decodeFursJws, fursDateTime, signFursJws } from './jws.ts';
 
@@ -32,7 +33,8 @@ export interface FursResult {
   response: unknown;
 }
 
-export async function registerPremise(taxNumber: number, premise: FursPremise, softwareSupplierTaxNumber: number): Promise<FursResult> {
+export async function registerPremise(premise: FursPremise, softwareSupplierTaxNumber: number, creds: FursCredentials): Promise<FursResult> {
+  const taxNumber = creds.taxNumber;
   const address: Record<string, string> = {
     Street: premise.street,
     HouseNumber: premise.houseNumber,
@@ -65,7 +67,7 @@ export async function registerPremise(taxNumber: number, premise: FursPremise, s
     },
   };
 
-  const { status, json, text } = await fursPost('invoices/register', { token: await signFursJws(payload) });
+  const { status, json, text } = await fursPost('invoices/register', { token: await signFursJws(payload, creds) }, creds);
   const token = (json as { token?: string } | null)?.token;
   if (!token) return { ok: false, errorMessage: `FURS HTTP ${status}: ${text.slice(0, 300)}`, response: json ?? text };
   const response = decodeFursJws(token) as { BusinessPremiseResponse?: { Error?: { ErrorCode?: string; ErrorMessage?: string } } };

@@ -42,6 +42,10 @@ export interface InvoiceSummary {
   totalEur: number;
   /** FURS davčno potrjevanje (migration 032); null = not sent to FURS. */
   fursStatus: 'pending' | 'confirmed' | 'failed' | null;
+  /** Who issues it (migration 065); null only before that migration. */
+  issuerId: string | null;
+  /** Shared by the invoices issued together from one bill (migration 067). */
+  billId: string | null;
 }
 
 export function invoiceState(inv: Pick<InvoiceSummary, 'status' | 'kind' | 'paidAt' | 'cancelledAt'>): InvoiceState {
@@ -93,10 +97,71 @@ export interface InvoiceDetail extends InvoiceSummary {
   patientEmailOptOut: boolean;
   /** Ticked aftercare topics (migration 034); null = follow the categories. */
   aftercareTopicIds: string[] | null;
+  /** Materials listed on the invoice (migration 063); null on a draft = pick automatically. */
+  materials: InvoiceMaterial[] | null;
   /** Every time this invoice was emailed (migration 026), newest first. */
   emailLog: InvoiceEmailLogEntry[];
   /** FURS davčno potrjevanje (migration 032); null when not sent to FURS. */
   furs: InvoiceFurs | null;
+  /** The other invoices issued from the same bill (migration 067), complete
+      enough to preview, print and email them together with this one. */
+  billSiblings: BillSibling[];
+}
+
+export interface BillSibling {
+  id: string;
+  number: string | null;
+  issuerId: string | null;
+  kind: InvoiceKind;
+  status: 'draft' | 'issued';
+  totalEur: number;
+  paymentMethod: PaymentMethod;
+  issuedAt: string | null;
+  serviceDate: string;
+  dueDate: string | null;
+  paidAt: string | null;
+  cancelledAt: string | null;
+  note: string;
+  buyer: InvoiceBuyer;
+  lines: InvoiceLineDraft[];
+  issuerSnapshot: InvoiceSettings | null;
+  furs: { zoi: string | null; eor: string | null; qr: string | null } | null;
+}
+
+function rowToLines(rows: Row[] | null): InvoiceLineDraft[] {
+  return (rows ?? [])
+    .slice()
+    .sort((a, b) => (a.position as number) - (b.position as number))
+    .map((l) => ({
+      key: l.id as string,
+      serviceId: (l.service_id as string | null) ?? null,
+      code: (l.code as string | null) ?? null,
+      name: l.name as string,
+      unit: (l.unit as string | null) ?? DEFAULT_UNIT,
+      vatRate: Number(l.vat_rate),
+      toothFdi: (l.tooth_fdi as string | null) ?? null,
+      quantity: Number(l.quantity),
+      unitPriceEur: Number(l.unit_price_eur),
+      discountPercent: Number(l.discount_percent),
+      performedServiceId: (l.performed_service_id as string | null) ?? null,
+      treatmentPlanItemId: (l.treatment_plan_item_id as string | null) ?? null,
+    }));
+}
+
+function snapshotBuyer(value: unknown): InvoiceBuyer {
+  const b = (value ?? {}) as { name?: string; address?: string | null; postal_code?: string | null; city?: string | null; tax_number?: string | null };
+  return { name: b.name ?? '', address: b.address ?? '', postalCode: b.postal_code ?? '', city: b.city ?? '', taxNumber: b.tax_number ?? '' };
+}
+
+/** A material/device listed on the invoice — a snapshot of the scan (migration 063). */
+export interface InvoiceMaterial {
+  usageId: string;
+  name: string;
+  code: string;
+  lot: string | null;
+  serial: string | null;
+  expiry: string | null;
+  teeth: string[];
 }
 
 export interface InvoiceFurs {
@@ -133,6 +198,8 @@ export interface SendInvoiceEmailInput {
   message: string;
   pdfBase64: string;
   filename: string;
+  /** The bill's other invoices (migration 067), attached to the same email. */
+  extraAttachments?: { invoiceId: string; filename: string; pdfBase64: string }[];
 }
 
 export interface SendInvoiceEmailResult {
@@ -141,6 +208,8 @@ export interface SendInvoiceEmailResult {
 }
 
 export interface DraftFields {
+  /** The issuer (migration 065); null = leave as is. */
+  issuerId: string | null;
   serviceDate: string;
   paymentMethod: PaymentMethod;
   note: string;
@@ -148,11 +217,16 @@ export interface DraftFields {
   payer: InvoiceBuyer;
   /** Ticked aftercare topics; null = follow the lines' categories. */
   aftercareTopicIds: string[] | null;
+  /** Materials to list; null = the automatic choice (not saved). */
+  materials: InvoiceMaterial[] | null;
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
   invoice_settings_incomplete:
-    'Pred izdajo računa izpolnite podatke izdajatelja (Nastavitve → Podatki za račune) — vsaj naziv in davčno številko.',
+    'Pred izdajo računa izpolnite podatke izdajatelja (Nastavitve → Izdajatelji) — vsaj naziv in davčno številko.',
+  payment_method_not_allowed: 'Izdajatelj tega načina plačila ne sprejema (Nastavitve → Izdajatelji → Načini plačila).',
+  invoice_line_wrong_issuer: 'Postavka iz cenika pripada drugemu izdajatelju — odstranite jo ali zamenjajte izdajatelja.',
+  issuer_not_in_practice: 'Izdajatelj ni na voljo (morda je arhiviran).',
   invoice_no_lines: 'Račun nima nobene postavke.',
   invoice_not_draft: 'Račun je že izdan.',
   invoice_issued_immutable: 'Izdanega računa ni mogoče spreminjati.',
@@ -201,11 +275,13 @@ function rowToSummary(row: Row): InvoiceSummary {
     cancelledAt: (row.cancelled_at as string | null) ?? null,
     totalEur: row.total_eur != null ? Number(row.total_eur) : linesSum,
     fursStatus: (row.furs_status as InvoiceSummary['fursStatus'] | null) ?? null,
+    issuerId: (row.issuer_id as string | null) ?? null,
+    billId: (row.bill_id as string | null) ?? null,
   };
 }
 
 const SUMMARY_COLUMNS =
-  'id, patient_id, kind, status, number, issued_at, created_at, service_date, due_date, payment_method, paid_at, cancelled_at, total_eur, furs_status, buyer, patients(first_name, last_name), invoice_lines(line_total_eur)';
+  'id, issuer_id, bill_id, patient_id, kind, status, number, issued_at, created_at, service_date, due_date, payment_method, paid_at, cancelled_at, total_eur, furs_status, buyer, patients(first_name, last_name), invoice_lines(line_total_eur)';
 
 /** Invoices for one patient (Frame 5) or for the whole practice (Računi). */
 export function useInvoiceList(patientId?: string) {
@@ -234,12 +310,20 @@ export function useInvoiceList(patientId?: string) {
   /** New empty draft — for a patient, or (patient null) for a payer typed in
       by hand; returns its id. */
   const createDraft = useCallback(
-    async (forPatientId: string | null, appointmentId: string | null): Promise<{ id?: string; error?: string }> => {
+    async (
+      forPatientId: string | null,
+      appointmentId: string | null,
+      issuerId?: string | null,
+    ): Promise<{ id?: string; error?: string }> => {
       if (!forPatientId && !practiceId) return { error: 'Ordinacija ni bila najdena — poskusite znova po ponovni prijavi.' };
+      // No issuer → the default one (trigger), which also sets its default payment method.
+      const issuer = issuerId ? { issuer_id: issuerId } : {};
       const { data, error: insertError } = await supabase
         .from('invoices')
         // With a patient the trigger derives practice_id; without one it's ours.
-        .insert(forPatientId ? { patient_id: forPatientId, appointment_id: appointmentId } : { practice_id: practiceId })
+        .insert(
+          forPatientId ? { patient_id: forPatientId, appointment_id: appointmentId, ...issuer } : { practice_id: practiceId, ...issuer },
+        )
         .select('id')
         .single();
       if (insertError) return { error: friendlyError(insertError.message) };
@@ -337,6 +421,36 @@ export function useInvoice(invoiceId: string) {
         treatmentPlanItemId: (l.treatment_plan_item_id as string | null) ?? null,
       }));
     const credit = (creditNotes.data ?? [])[0] as { id: string; number: string | null } | undefined;
+    let billSiblings: InvoiceDetail['billSiblings'] = [];
+    if (row.bill_id) {
+      const { data: siblings } = await supabase
+        .from('invoices')
+        .select('*, invoice_lines(*)')
+        .eq('bill_id', row.bill_id as string)
+        .neq('id', invoiceId)
+        .order('created_at');
+      billSiblings = ((siblings ?? []) as Row[]).map((r) => ({
+        id: r.id as string,
+        number: (r.number as string | null) ?? null,
+        issuerId: (r.issuer_id as string | null) ?? null,
+        kind: r.kind as InvoiceKind,
+        status: r.status as 'draft' | 'issued',
+        totalEur: Number(r.total_eur ?? 0),
+        paymentMethod: r.payment_method as PaymentMethod,
+        issuedAt: (r.issued_at as string | null) ?? null,
+        serviceDate: r.service_date as string,
+        dueDate: (r.due_date as string | null) ?? null,
+        paidAt: (r.paid_at as string | null) ?? null,
+        cancelledAt: (r.cancelled_at as string | null) ?? null,
+        note: (r.note as string | null) ?? '',
+        buyer: snapshotBuyer(r.buyer),
+        lines: rowToLines(r.invoice_lines as Row[] | null),
+        issuerSnapshot: r.issuer ? rowToInvoiceSettings(r.issuer as Row) : null,
+        furs: r.furs_zoi
+          ? { zoi: (r.furs_zoi as string | null) ?? null, eor: (r.furs_eor as string | null) ?? null, qr: (r.furs_qr as string | null) ?? null }
+          : null,
+      }));
+    }
     setInvoice({
       ...rowToSummary(row),
       appointmentId: (row.appointment_id as string | null) ?? null,
@@ -352,6 +466,7 @@ export function useInvoice(invoiceId: string) {
       patientEmail: patient?.email ?? null,
       patientEmailOptOut: !!patient?.email_opt_out,
       aftercareTopicIds: (row.aftercare_topic_ids as string[] | null) ?? null,
+      materials: Array.isArray(row.materials) ? (row.materials as InvoiceMaterial[]) : null,
       furs: row.furs_status
         ? {
             status: row.furs_status as InvoiceFurs['status'],
@@ -362,6 +477,7 @@ export function useInvoice(invoiceId: string) {
             confirmedAt: (row.furs_confirmed_at as string | null) ?? null,
           }
         : null,
+      billSiblings,
       emailLog: (emails.data ?? []).map((e) => ({
         to: e.recipient_email as string,
         sentAt: e.sent_at as string,
@@ -384,6 +500,7 @@ export function useInvoice(invoiceId: string) {
       const { error: updateError } = await supabase
         .from('invoices')
         .update({
+          ...(fields.issuerId ? { issuer_id: fields.issuerId } : {}),
           service_date: fields.serviceDate,
           payment_method: fields.paymentMethod,
           note: fields.note.trim() || null,
@@ -397,6 +514,8 @@ export function useInvoice(invoiceId: string) {
           },
           buyer_tax_number: fields.payer.taxNumber.trim() || null,
           aftercare_topic_ids: fields.aftercareTopicIds,
+          // Only sent when chosen, so saving works before migration 063 too.
+          ...(fields.materials ? { materials: fields.materials } : {}),
         })
         .eq('id', invoiceId);
       if (updateError) return { error: friendlyError(updateError.message) };
@@ -456,6 +575,18 @@ export function useInvoice(invoiceId: string) {
     await reload();
     return {};
   }, [invoiceId, reload]);
+
+  /** Issues the draft — one invoice per issuer when it holds several issuers'
+      items (issue_bill, migration 067). Returns the issued ids, this one first. */
+  const issueBill = useCallback(
+    async (methods: Record<string, PaymentMethod>): Promise<{ error?: string; ids?: string[] }> => {
+      const { data, error: rpcError } = await supabase.rpc('issue_bill', { p_invoice_id: invoiceId, p_methods: methods });
+      if (rpcError) return { error: friendlyError(rpcError.message) };
+      await reload();
+      return { ids: (data as string[] | null) ?? [invoiceId] };
+    },
+    [invoiceId, reload]
+  );
 
   const setPaid = useCallback(
     async (paid: boolean): Promise<{ error?: string }> => {
@@ -528,5 +659,5 @@ export function useInvoice(invoiceId: string) {
     [invoiceId, reload]
   );
 
-  return { invoice, loading, error, reload, saveDraft, deleteDraft, issue, setPaid, cancel, sendByEmail, sendAftercare };
+  return { invoice, loading, error, reload, saveDraft, deleteDraft, issue, issueBill, setPaid, cancel, sendByEmail, sendAftercare };
 }
