@@ -3494,7 +3494,9 @@ the clinic; MDR tracking can be switched off.
   printout and (ticked automatically, changeable) on the invoice.
 - **Sledljivost (odpoklic)**: search by product/LOT → every patient who got
   it, plus the packages still in stock or open (Zavrzi).
-- **Tenant isolation**: section 4w.
+- **Tenant isolation**: section 4w (catalogue, stock, usages, opening, expiry
+  settings not addable/readable/changeable across practices) — passed
+  2026-11-19 (112/112).
 - **Not built (proposed by Claude, agreed by Gregor)**: a separate
   **Skladišče** menu (Zaloga · Prevzem · Odpiranje · Artikli · Promet ·
   Sledljivost) moving stock out of Nastavitve, plus items **for sale**
@@ -3556,7 +3558,7 @@ work; a practice with one issuer sees no difference.
 - **Računi**: issuer choice for "+ Nov račun", issuer filter and column,
   totals per issuer.
 - **Tenant isolation**: section 4x (issuers, numbering, certificates and the
-  Vault functions, `issue_bill`).
+  Vault functions, `issue_bill`) — passed 2026-11-19 (112/112).
 - **Plan, remaining phases** (agreed 2026-11-19): 3. Skladišče menu + items
   for sale (stock per issuer, FEFO on sale); 4. Prodaja — quick sale without
   a patient (scan → price → payment → FURS receipt); 6. reports/export per
