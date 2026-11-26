@@ -1,0 +1,1048 @@
+import { useCallback, useEffect, useState } from 'react';
+import { supabase } from '../lib/supabase';
+import { usePracticeContext } from '../contexts/PracticeContext';
+import type { UdiCodeType } from '../lib/udi';
+import { roundCents } from '../../supabase/functions/_shared/invoice/calc';
+
+// Skladišče, phase 1 (migration 068): articles (material_products, now with
+// issuer, šifra, unit, EAN, sale price …), suppliers, warehouses, stock
+// documents (Prevzem, Začetno stanje) with posting and cancelling, stock on a
+// date and the per-article ledger (Dnevnik). Stock values are average
+// purchase prices; for an issuer that isn't a VAT payer the supplier's VAT is
+// part of the value.
+
+// ---------------------------------------------------------------- Helpers
+
+/** "12,50" / "12.5" / "1 200" → number; null = empty or invalid. */
+export function parseDecimal(text: string): number | null {
+  const normalized = text.replace(/\s/g, '').replace(',', '.');
+  if (normalized === '') return null;
+  const value = Number(normalized);
+  return Number.isFinite(value) ? value : null;
+}
+
+const NUMBER_FORMATS = new Map<number, Intl.NumberFormat>();
+/** 1234.5 → "1.234,50" (fixed decimals). */
+export function formatNumber(value: number | null | undefined, decimals = 2): string {
+  if (value === null || value === undefined) return '';
+  let f = NUMBER_FORMATS.get(decimals);
+  if (!f) {
+    f = new Intl.NumberFormat('sl-SI', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    NUMBER_FORMATS.set(decimals, f);
+  }
+  return f.format(value);
+}
+
+/** Quantity without trailing zeros: 5 → "5", 2.5 → "2,5". */
+export function formatQty(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  return new Intl.NumberFormat('sl-SI', { maximumFractionDigits: 3 }).format(value);
+}
+
+/** Plain editable text for a number ("12,5"). */
+export function decimalText(value: number | null | undefined): string {
+  return value === null || value === undefined ? '' : String(value).replace('.', ',');
+}
+
+/** Today in Ljubljana as YYYY-MM-DD. */
+export function todayLjubljana(): string {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Ljubljana',
+  }).format(new Date());
+}
+
+/** "2026-11-24" → "24. 11. 2026". */
+export function dateSl(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const [y, m, d] = iso.slice(0, 10).split('-');
+  return `${Number(d)}. ${Number(m)}. ${y}`;
+}
+
+/** Splits `amount` over the weights like migration 069's _stock_allocate:
+    each part rounded to cents, the largest weight (first such) takes the rest;
+    all weights 0 → everything to the first. */
+export function allocate(amount: number, weights: number[]): number[] {
+  if (weights.length === 0) return [];
+  const total = weights.reduce((a, b) => a + b, 0);
+  let big = 0;
+  weights.forEach((w, i) => {
+    if (w > weights[big]) big = i;
+  });
+  if (total === 0) return weights.map((_, i) => (i === 0 ? amount : 0));
+  const parts = weights.map((w, i) => (i === big ? 0 : roundCents((amount * w) / total)));
+  parts[big] = roundCents(amount - parts.reduce((a, b) => a + b, 0));
+  return parts;
+}
+
+export interface AmountLine {
+  quantity: number;
+  unitPrice: number;
+  discountPercent: number;
+  vatRate: number;
+  /** The line's net value as typed (null = from price × quantity − discount). */
+  netAmount: number | null;
+}
+
+export interface DocumentCharges {
+  discountPercent: number;
+  extraCosts: number;
+  extraCostsVatRate: number;
+  vatAdjustment: number;
+}
+
+export interface LineResult {
+  base: number;
+  net: number;
+  vat: number;
+  extra: number;
+  extraVat: number;
+  cost: number;
+}
+
+/**
+ * A receipt's amounts, exactly as post_stock_document computes them
+ * (migration 069): line values, the document discount spread by value, VAT
+ * per rate on the total spread over that rate's lines (+ the adjustment on
+ * the largest line), extra costs and their VAT spread by value. The stock
+ * value includes the VAT when the issuer isn't a VAT payer.
+ */
+export function documentAmounts(lines: AmountLine[], charges: DocumentCharges, vatPayer: boolean) {
+  const base = lines.map((l) => l.netAmount ?? roundCents(l.quantity * l.unitPrice * (1 - l.discountPercent / 100)));
+  const baseTotal = roundCents(base.reduce((a, b) => a + b, 0));
+  const discount = roundCents((baseTotal * charges.discountPercent) / 100);
+  const discParts = allocate(discount, base);
+  const net = base.map((b, i) => roundCents(b - discParts[i]));
+  const vat = net.map(() => 0);
+  const rates = [...new Set(lines.map((l) => l.vatRate))];
+  const vatByRate: { rate: number; base: number; vat: number }[] = [];
+  for (const rate of rates) {
+    const weights = net.map((n, i) => (lines[i].vatRate === rate ? n : 0));
+    const rateBase = roundCents(weights.reduce((a, b) => a + b, 0));
+    const rateVat = roundCents((rateBase * rate) / 100);
+    allocate(rateVat, weights).forEach((v, i) => (vat[i] = roundCents(vat[i] + v)));
+    vatByRate.push({ rate, base: rateBase, vat: rateVat });
+  }
+  let big = 0;
+  net.forEach((n, i) => {
+    if (n > net[big]) big = i;
+  });
+  if (lines.length) vat[big] = roundCents(vat[big] + charges.vatAdjustment);
+  const extra = allocate(charges.extraCosts, net);
+  const extraVatTotal = roundCents((charges.extraCosts * charges.extraCostsVatRate) / 100);
+  const extraVat = allocate(extraVatTotal, net);
+  const perLine: LineResult[] = lines.map((_, i) => ({
+    base: base[i],
+    net: net[i],
+    vat: vat[i],
+    extra: extra[i] ?? 0,
+    extraVat: extraVat[i] ?? 0,
+    cost: roundCents(net[i] + (extra[i] ?? 0) + (vatPayer ? 0 : vat[i] + (extraVat[i] ?? 0))),
+  }));
+  const sum = (xs: number[]) => roundCents(xs.reduce((a, b) => a + b, 0));
+  const totalNet = sum(net);
+  const totalVat = sum(vat);
+  return {
+    perLine,
+    vatByRate: vatByRate.sort((a, b) => b.rate - a.rate),
+    baseTotal,
+    discount,
+    totalNet,
+    totalVat,
+    extraCosts: charges.extraCosts,
+    extraVat: lines.length ? extraVatTotal : 0,
+    /** Without the adjustment — what "Uskladi" compares against. */
+    totalBeforeAdjustment: roundCents(
+      totalNet + totalVat - (lines.length ? charges.vatAdjustment : 0) + charges.extraCosts + (lines.length ? extraVatTotal : 0),
+    ),
+    total: roundCents(totalNet + totalVat + charges.extraCosts + (lines.length ? extraVatTotal : 0)),
+    totalCost: sum(perLine.map((l) => l.cost)),
+  };
+}
+
+// ---------------------------------------------------------------- Articles
+
+export interface Article {
+  id: string;
+  issuerId: string | null;
+  sku: string | null;
+  name: string;
+  unit: string;
+  ean: string | null;
+  codeType: UdiCodeType | null;
+  /** UDI-DI: an article with one is kept in packages (LOT, expiry, SN). */
+  productCode: string | null;
+  salePrice: number | null;
+  vatRate: number;
+  forSale: boolean;
+  consumable: boolean;
+  trackMdr: boolean;
+  singleUse: boolean;
+  minStock: number | null;
+  location: string | null;
+  lastPurchasePrice: number | null;
+  archived: boolean;
+}
+
+const ARTICLE_COLUMNS =
+  'id, issuer_id, sku, name, unit, ean, code_type, product_code, sale_price, vat_rate, for_sale, consumable, track_mdr, single_use, min_stock, location, last_purchase_price, archived_at';
+
+type Row = Record<string, unknown>;
+const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+
+function toArticle(r: Row): Article {
+  return {
+    id: r.id as string,
+    issuerId: (r.issuer_id as string | null) ?? null,
+    sku: (r.sku as string | null) ?? null,
+    name: r.name as string,
+    unit: (r.unit as string) ?? 'kos',
+    ean: (r.ean as string | null) ?? null,
+    codeType: (r.code_type as UdiCodeType | null) ?? null,
+    productCode: (r.product_code as string | null) ?? null,
+    salePrice: num(r.sale_price),
+    vatRate: Number(r.vat_rate ?? 0),
+    forSale: !!r.for_sale,
+    consumable: !!r.consumable,
+    trackMdr: !!r.track_mdr,
+    singleUse: !!r.single_use,
+    minStock: num(r.min_stock),
+    location: (r.location as string | null) ?? null,
+    lastPurchasePrice: num(r.last_purchase_price),
+    archived: !!r.archived_at,
+  };
+}
+
+export interface ArticleFields {
+  sku?: string | null;
+  name?: string;
+  unit?: string;
+  ean?: string | null;
+  salePrice?: number | null;
+  vatRate?: number;
+  forSale?: boolean;
+  consumable?: boolean;
+  trackMdr?: boolean;
+  singleUse?: boolean;
+  minStock?: number | null;
+  location?: string | null;
+  archived?: boolean;
+}
+
+function articlePatch(f: ArticleFields): Row {
+  const p: Row = {};
+  if (f.sku !== undefined) p.sku = f.sku?.trim() || null;
+  if (f.name !== undefined) p.name = f.name.trim();
+  if (f.unit !== undefined) p.unit = f.unit.trim() || 'kos';
+  if (f.ean !== undefined) p.ean = f.ean?.trim() || null;
+  if (f.salePrice !== undefined) p.sale_price = f.salePrice;
+  if (f.vatRate !== undefined) p.vat_rate = f.vatRate;
+  if (f.forSale !== undefined) p.for_sale = f.forSale;
+  if (f.consumable !== undefined) p.consumable = f.consumable;
+  if (f.trackMdr !== undefined) p.track_mdr = f.trackMdr;
+  if (f.singleUse !== undefined) p.single_use = f.singleUse;
+  if (f.minStock !== undefined) p.min_stock = f.minStock;
+  if (f.location !== undefined) p.location = f.location?.trim() || null;
+  if (f.archived !== undefined) p.archived_at = f.archived ? new Date().toISOString() : null;
+  return p;
+}
+
+/** Database errors → what to tell the user. */
+export function warehouseError(message: string): string {
+  if (message.includes('material_products_sku_idx')) return 'Artikel s to šifro že obstaja.';
+  if (message.includes('material_products_ean_idx')) return 'Artikel s to kodo EAN že obstaja.';
+  if (message.includes('material_products_ean') || message.includes('ean_check')) return 'Koda EAN mora imeti 8–14 števk.';
+  if (message.includes('material_products_practice_id_code_type_product_code_key'))
+    return 'Ta koda UDI je že pri drugem artiklu (morda pri drugem izdajatelju).';
+  return message;
+}
+
+export function useArticles() {
+  const [articles, setArticles] = useState<Article[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const { practiceId } = usePracticeContext();
+
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from('material_products')
+      .select(ARTICLE_COLUMNS)
+      .order('name')
+      .then(({ data, error: e }) => {
+        if (cancelled) return;
+        if (e) setError(e.message);
+        else {
+          setError(null);
+          setArticles(((data ?? []) as Row[]).map(toArticle));
+        }
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [version]);
+
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+
+  const create = useCallback(
+    async (issuerId: string, fields: ArticleFields): Promise<{ article?: Article; error?: string }> => {
+      if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+      if (!fields.name?.trim()) return { error: 'Vnesite naziv artikla.' };
+      const { data, error: e } = await supabase
+        .from('material_products')
+        .insert({
+          practice_id: practiceId,
+          issuer_id: issuerId,
+          track_mdr: false,
+          ...articlePatch(fields),
+        })
+        .select(ARTICLE_COLUMNS)
+        .single();
+      if (e) return { error: warehouseError(e.message) };
+      const article = toArticle(data as Row);
+      setArticles((list) => [...list, article].sort((a, b) => a.name.localeCompare(b.name, 'sl')));
+      return { article };
+    },
+    [practiceId],
+  );
+
+  /** A new article for a scanned UDI code (its packages carry LOT / expiry). */
+  const createFromScan = useCallback(
+    async (issuerId: string, codeType: UdiCodeType, productCode: string, fields: ArticleFields): Promise<{ article?: Article; error?: string }> => {
+      if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+      if (!fields.name?.trim()) return { error: 'Vnesite naziv artikla.' };
+      const { data, error: e } = await supabase
+        .from('material_products')
+        .insert({
+          practice_id: practiceId,
+          issuer_id: issuerId,
+          code_type: codeType,
+          product_code: productCode,
+          ...articlePatch(fields),
+        })
+        .select(ARTICLE_COLUMNS)
+        .single();
+      if (e) return { error: warehouseError(e.message) };
+      const article = toArticle(data as Row);
+      setArticles((list) => [...list, article].sort((a, b) => a.name.localeCompare(b.name, 'sl')));
+      return { article };
+    },
+    [practiceId],
+  );
+
+  const update = useCallback(async (id: string, fields: ArticleFields): Promise<{ error?: string }> => {
+    const { data, error: e } = await supabase.from('material_products').update(articlePatch(fields)).eq('id', id).select(ARTICLE_COLUMNS).single();
+    if (e) return { error: warehouseError(e.message) };
+    const article = toArticle(data as Row);
+    setArticles((list) => list.map((a) => (a.id === id ? article : a)));
+    return {};
+  }, []);
+
+  /** CSV import: creates new articles and updates matched ones (never deletes). */
+  const importRows = useCallback(
+    async (
+      issuerId: string,
+      rows: { existingId: string | null; fields: ArticleFields }[],
+    ): Promise<{ created: number; updated: number; error?: string }> => {
+      let created = 0;
+      let updated = 0;
+      for (const row of rows) {
+        if (row.existingId) {
+          const { error: e } = await supabase.from('material_products').update(articlePatch(row.fields)).eq('id', row.existingId);
+          if (e)
+            return {
+              created,
+              updated,
+              error: `${row.fields.name ?? ''}: ${warehouseError(e.message)}`,
+            };
+          updated++;
+        } else {
+          const { error: e } = await supabase.from('material_products').insert({
+            practice_id: practiceId,
+            issuer_id: issuerId,
+            track_mdr: false,
+            ...articlePatch(row.fields),
+          });
+          if (e)
+            return {
+              created,
+              updated,
+              error: `${row.fields.name ?? ''}: ${warehouseError(e.message)}`,
+            };
+          created++;
+        }
+      }
+      reload();
+      return { created, updated };
+    },
+    [practiceId, reload],
+  );
+
+  return {
+    articles,
+    loading,
+    error,
+    reload,
+    create,
+    createFromScan,
+    update,
+    importRows,
+  };
+}
+
+// ---------------------------------------------------------------- Suppliers
+
+export interface Supplier {
+  id: string;
+  name: string;
+  taxNumber: string | null;
+  vatRegistered: boolean;
+  address: string | null;
+  postalCode: string | null;
+  city: string | null;
+  country: string;
+  email: string | null;
+  phone: string | null;
+  note: string | null;
+  archived: boolean;
+}
+
+export type SupplierFields = Partial<Omit<Supplier, 'id'>>;
+
+const SUPPLIER_COLUMNS = 'id, name, tax_number, vat_registered, address, postal_code, city, country, email, phone, note, archived_at';
+
+function toSupplier(r: Row): Supplier {
+  return {
+    id: r.id as string,
+    name: r.name as string,
+    taxNumber: (r.tax_number as string | null) ?? null,
+    vatRegistered: !!r.vat_registered,
+    address: (r.address as string | null) ?? null,
+    postalCode: (r.postal_code as string | null) ?? null,
+    city: (r.city as string | null) ?? null,
+    country: (r.country as string) ?? 'SI',
+    email: (r.email as string | null) ?? null,
+    phone: (r.phone as string | null) ?? null,
+    note: (r.note as string | null) ?? null,
+    archived: !!r.archived_at,
+  };
+}
+
+function supplierPatch(f: SupplierFields): Row {
+  const p: Row = {};
+  const text = (v: string | null | undefined) => (v?.trim() ? v.trim() : null);
+  if (f.name !== undefined) p.name = f.name.trim();
+  if (f.taxNumber !== undefined) p.tax_number = text(f.taxNumber);
+  if (f.vatRegistered !== undefined) p.vat_registered = f.vatRegistered;
+  if (f.address !== undefined) p.address = text(f.address);
+  if (f.postalCode !== undefined) p.postal_code = text(f.postalCode);
+  if (f.city !== undefined) p.city = text(f.city);
+  if (f.country !== undefined) p.country = f.country.trim() || 'SI';
+  if (f.email !== undefined) p.email = text(f.email);
+  if (f.phone !== undefined) p.phone = text(f.phone);
+  if (f.note !== undefined) p.note = text(f.note);
+  if (f.archived !== undefined) p.archived_at = f.archived ? new Date().toISOString() : null;
+  return p;
+}
+
+export function useSuppliers() {
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const { practiceId } = usePracticeContext();
+
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from('suppliers')
+      .select(SUPPLIER_COLUMNS)
+      .order('name')
+      .then(({ data, error: e }) => {
+        if (cancelled) return;
+        if (e) setError(e.message);
+        else setSuppliers(((data ?? []) as Row[]).map(toSupplier));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const create = useCallback(
+    async (fields: SupplierFields): Promise<{ supplier?: Supplier; error?: string }> => {
+      if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+      if (!fields.name?.trim()) return { error: 'Vnesite naziv dobavitelja.' };
+      const { data, error: e } = await supabase
+        .from('suppliers')
+        .insert({ practice_id: practiceId, ...supplierPatch(fields) })
+        .select(SUPPLIER_COLUMNS)
+        .single();
+      if (e) return { error: e.message };
+      const supplier = toSupplier(data as Row);
+      setSuppliers((list) => [...list, supplier].sort((a, b) => a.name.localeCompare(b.name, 'sl')));
+      return { supplier };
+    },
+    [practiceId],
+  );
+
+  const update = useCallback(async (id: string, fields: SupplierFields): Promise<{ error?: string }> => {
+    if (fields.name !== undefined && !fields.name.trim()) return { error: 'Vnesite naziv dobavitelja.' };
+    const { data, error: e } = await supabase.from('suppliers').update(supplierPatch(fields)).eq('id', id).select(SUPPLIER_COLUMNS).single();
+    if (e) return { error: e.message };
+    const supplier = toSupplier(data as Row);
+    setSuppliers((list) => list.map((s) => (s.id === id ? supplier : s)));
+    return {};
+  }, []);
+
+  return { suppliers, loading, error, create, update };
+}
+
+// ---------------------------------------------------------------- Warehouses
+
+export interface Warehouse {
+  id: string;
+  issuerId: string;
+  name: string;
+  note: string | null;
+  sortOrder: number;
+  archived: boolean;
+}
+
+const toWarehouse = (r: Row): Warehouse => ({
+  id: r.id as string,
+  issuerId: r.issuer_id as string,
+  name: r.name as string,
+  note: (r.note as string | null) ?? null,
+  sortOrder: Number(r.sort_order ?? 0),
+  archived: !!r.archived_at,
+});
+
+export function useWarehouses() {
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const { practiceId } = usePracticeContext();
+
+  useEffect(() => {
+    let cancelled = false;
+    supabase
+      .from('warehouses')
+      .select('id, issuer_id, name, note, sort_order, archived_at, created_at')
+      .order('sort_order')
+      .order('created_at')
+      .then(({ data, error: e }) => {
+        if (cancelled) return;
+        if (e) setError(e.message);
+        else setWarehouses(((data ?? []) as Row[]).map(toWarehouse));
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const create = useCallback(
+    async (issuerId: string, name: string): Promise<{ error?: string }> => {
+      if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+      if (!name.trim()) return { error: 'Vnesite naziv skladišča.' };
+      const { data, error: e } = await supabase
+        .from('warehouses')
+        .insert({
+          practice_id: practiceId,
+          issuer_id: issuerId,
+          name: name.trim(),
+        })
+        .select('id, issuer_id, name, note, sort_order, archived_at')
+        .single();
+      if (e) return { error: e.message };
+      setWarehouses((list) => [...list, toWarehouse(data as Row)]);
+      return {};
+    },
+    [practiceId],
+  );
+
+  const update = useCallback(async (id: string, fields: { name?: string; note?: string | null; archived?: boolean }): Promise<{ error?: string }> => {
+    const patch: Row = {};
+    if (fields.name !== undefined) {
+      if (!fields.name.trim()) return { error: 'Vnesite naziv skladišča.' };
+      patch.name = fields.name.trim();
+    }
+    if (fields.note !== undefined) patch.note = fields.note?.trim() || null;
+    if (fields.archived !== undefined) patch.archived_at = fields.archived ? new Date().toISOString() : null;
+    const { data, error: e } = await supabase
+      .from('warehouses')
+      .update(patch)
+      .eq('id', id)
+      .select('id, issuer_id, name, note, sort_order, archived_at')
+      .single();
+    if (e) return { error: e.message };
+    setWarehouses((list) => list.map((w) => (w.id === id ? toWarehouse(data as Row) : w)));
+    return {};
+  }, []);
+
+  return { warehouses, loading, error, create, update };
+}
+
+// ---------------------------------------------------------------- Documents
+
+export type StockDocumentKind = 'receipt' | 'opening';
+export type StockDocumentStatus = 'draft' | 'posted' | 'cancelled';
+
+export const DOCUMENT_KIND_LABELS: Record<StockDocumentKind, string> = {
+  receipt: 'Prevzem',
+  opening: 'Začetno stanje',
+};
+
+export interface StockDocument {
+  id: string;
+  issuerId: string;
+  warehouseId: string;
+  kind: StockDocumentKind;
+  status: StockDocumentStatus;
+  number: string | null;
+  docDate: string;
+  supplierId: string | null;
+  supplierName: string | null;
+  supplierDocNumber: string | null;
+  supplierDocDate: string | null;
+  deliveryNoteNumber: string | null;
+  note: string | null;
+  discountPercent: number;
+  extraCosts: number;
+  extraCostsVatRate: number;
+  vatAdjustment: number;
+  invoiceTotal: number | null;
+  totalNet: number | null;
+  totalVat: number | null;
+  totalCost: number | null;
+  totalExtra: number | null;
+  totalExtraVat: number | null;
+  createdAt: string;
+  createdByName: string | null;
+  postedAt: string | null;
+  postedByName: string | null;
+  cancelledAt: string | null;
+  cancelledByName: string | null;
+}
+
+export interface DocumentLine {
+  /** Local key (the row id once saved). */
+  key: string;
+  articleId: string;
+  quantity: number;
+  unitPrice: number;
+  discountPercent: number;
+  vatRate: number;
+  lot: string | null;
+  serial: string | null;
+  expiryDate: string | null;
+  productionDate: string | null;
+  rawCode: string | null;
+  /** The net value as typed (migration 069); null = from price × quantity − discount. */
+  netAmount: number | null;
+  /** Set once posted. */
+  lineNet: number | null;
+  lineVat: number | null;
+  lineCost: number | null;
+}
+
+const DOCUMENT_COLUMNS =
+  'id, issuer_id, warehouse_id, kind, status, number, doc_date, supplier_id, supplier_doc_number, supplier_doc_date, delivery_note_number, doc_discount_percent, extra_costs, extra_costs_vat_rate, vat_adjustment, invoice_total, note, total_net, total_vat, total_cost, total_extra, total_extra_vat, created_at, created_by_name, posted_at, posted_by_name, cancelled_at, cancelled_by_name, suppliers(name)';
+
+function toDocument(r: Row): StockDocument {
+  return {
+    id: r.id as string,
+    issuerId: r.issuer_id as string,
+    warehouseId: r.warehouse_id as string,
+    kind: r.kind as StockDocumentKind,
+    status: r.status as StockDocumentStatus,
+    number: (r.number as string | null) ?? null,
+    docDate: r.doc_date as string,
+    supplierId: (r.supplier_id as string | null) ?? null,
+    supplierName: ((r.suppliers as { name: string } | null) ?? null)?.name ?? null,
+    supplierDocNumber: (r.supplier_doc_number as string | null) ?? null,
+    supplierDocDate: (r.supplier_doc_date as string | null) ?? null,
+    deliveryNoteNumber: (r.delivery_note_number as string | null) ?? null,
+    note: (r.note as string | null) ?? null,
+    discountPercent: Number(r.doc_discount_percent ?? 0),
+    extraCosts: Number(r.extra_costs ?? 0),
+    extraCostsVatRate: Number(r.extra_costs_vat_rate ?? 22),
+    vatAdjustment: Number(r.vat_adjustment ?? 0),
+    invoiceTotal: num(r.invoice_total),
+    totalNet: num(r.total_net),
+    totalVat: num(r.total_vat),
+    totalCost: num(r.total_cost),
+    totalExtra: num(r.total_extra),
+    totalExtraVat: num(r.total_extra_vat),
+    createdAt: r.created_at as string,
+    createdByName: (r.created_by_name as string | null) ?? null,
+    postedAt: (r.posted_at as string | null) ?? null,
+    postedByName: (r.posted_by_name as string | null) ?? null,
+    cancelledAt: (r.cancelled_at as string | null) ?? null,
+    cancelledByName: (r.cancelled_by_name as string | null) ?? null,
+  };
+}
+
+const LINE_COLUMNS =
+  'id, position, article_id, quantity, unit_price, discount_percent, vat_rate, lot, serial, expiry_date, production_date, raw_code, net_amount, line_net, line_vat, line_cost';
+
+function toLine(r: Row): DocumentLine {
+  return {
+    key: r.id as string,
+    articleId: r.article_id as string,
+    quantity: Number(r.quantity),
+    unitPrice: Number(r.unit_price),
+    discountPercent: Number(r.discount_percent),
+    vatRate: Number(r.vat_rate),
+    lot: (r.lot as string | null) ?? null,
+    serial: (r.serial as string | null) ?? null,
+    expiryDate: (r.expiry_date as string | null) ?? null,
+    productionDate: (r.production_date as string | null) ?? null,
+    rawCode: (r.raw_code as string | null) ?? null,
+    netAmount: num(r.net_amount),
+    lineNet: num(r.line_net),
+    lineVat: num(r.line_vat),
+    lineCost: num(r.line_cost),
+  };
+}
+
+export function useStockDocuments(issuerId: string | null) {
+  const [documents, setDocuments] = useState<StockDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (!issuerId) return;
+    let cancelled = false;
+    supabase
+      .from('stock_documents')
+      .select(DOCUMENT_COLUMNS)
+      .eq('issuer_id', issuerId)
+      .order('doc_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(500)
+      .then(({ data, error: e }) => {
+        if (cancelled) return;
+        if (e) setError(e.message);
+        else {
+          setError(null);
+          setDocuments(((data ?? []) as Row[]).map(toDocument));
+        }
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [issuerId, version]);
+
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  return { documents, loading, error, reload };
+}
+
+export async function loadStockDocument(id: string): Promise<{
+  document?: StockDocument;
+  lines?: DocumentLine[];
+  error?: string;
+}> {
+  const [docResult, linesResult] = await Promise.all([
+    supabase.from('stock_documents').select(DOCUMENT_COLUMNS).eq('id', id).single(),
+    supabase.from('stock_document_lines').select(LINE_COLUMNS).eq('document_id', id).order('position').order('id'),
+  ]);
+  if (docResult.error) return { error: docResult.error.message };
+  if (linesResult.error) return { error: linesResult.error.message };
+  return {
+    document: toDocument(docResult.data as Row),
+    lines: ((linesResult.data ?? []) as Row[]).map(toLine),
+  };
+}
+
+export async function createReceipt(practiceId: string | null, issuerId: string, warehouseId: string): Promise<{ id?: string; error?: string }> {
+  if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+  const { data, error } = await supabase
+    .from('stock_documents')
+    .insert({
+      practice_id: practiceId,
+      issuer_id: issuerId,
+      warehouse_id: warehouseId,
+      kind: 'receipt',
+    })
+    .select('id')
+    .single();
+  return error ? { error: error.message } : { id: data.id as string };
+}
+
+export interface DraftHeader {
+  warehouseId: string;
+  docDate: string;
+  supplierId: string | null;
+  supplierDocNumber: string;
+  supplierDocDate: string;
+  deliveryNoteNumber: string;
+  note: string;
+  discountPercent: number;
+  extraCosts: number;
+  extraCostsVatRate: number;
+  vatAdjustment: number;
+  invoiceTotal: number | null;
+}
+
+/** Saves a draft: header, then the lines (new ones first, then the old removed). */
+export async function saveStockDraft(id: string, header: DraftHeader, lines: DocumentLine[]): Promise<{ error?: string }> {
+  const { error: headerError } = await supabase
+    .from('stock_documents')
+    .update({
+      warehouse_id: header.warehouseId,
+      doc_date: header.docDate,
+      supplier_id: header.supplierId,
+      supplier_doc_number: header.supplierDocNumber.trim() || null,
+      supplier_doc_date: header.supplierDocDate || null,
+      delivery_note_number: header.deliveryNoteNumber.trim() || null,
+      note: header.note.trim() || null,
+      doc_discount_percent: header.discountPercent,
+      extra_costs: header.extraCosts,
+      extra_costs_vat_rate: header.extraCostsVatRate,
+      vat_adjustment: header.vatAdjustment,
+      invoice_total: header.invoiceTotal,
+    })
+    .eq('id', id);
+  if (headerError) return { error: headerError.message };
+  const { data: old, error: oldError } = await supabase.from('stock_document_lines').select('id').eq('document_id', id);
+  if (oldError) return { error: oldError.message };
+  if (lines.length) {
+    const { error: insertError } = await supabase.from('stock_document_lines').insert(
+      lines.map((l, i) => ({
+        document_id: id,
+        position: i + 1,
+        article_id: l.articleId,
+        quantity: l.quantity,
+        unit_price: l.unitPrice,
+        discount_percent: l.discountPercent,
+        vat_rate: l.vatRate,
+        lot: l.lot?.trim() || null,
+        serial: l.serial?.trim() || null,
+        expiry_date: l.expiryDate || null,
+        production_date: l.productionDate || null,
+        raw_code: l.rawCode,
+        net_amount: l.netAmount,
+      })),
+    );
+    if (insertError) return { error: insertError.message };
+  }
+  const oldIds = (old ?? []).map((r) => r.id as string);
+  if (oldIds.length) {
+    const { error: deleteError } = await supabase.from('stock_document_lines').delete().in('id', oldIds);
+    if (deleteError) return { error: deleteError.message };
+  }
+  return {};
+}
+
+export async function postStockDocument(id: string): Promise<{ number?: string; error?: string }> {
+  const { data, error } = await supabase.rpc('post_stock_document', {
+    p_document_id: id,
+  });
+  return error ? { error: error.message } : { number: data as string };
+}
+
+export async function cancelStockDocument(id: string): Promise<{ error?: string }> {
+  const { error } = await supabase.rpc('cancel_stock_document', {
+    p_document_id: id,
+  });
+  return error ? { error: error.message } : {};
+}
+
+export async function deleteStockDraft(id: string): Promise<{ error?: string }> {
+  const { error, count } = await supabase.from('stock_documents').delete({ count: 'exact' }).eq('id', id).eq('status', 'draft');
+  if (error) return { error: error.message };
+  return count ? {} : { error: 'Osnutka ni mogoče izbrisati.' };
+}
+
+/** The last posted purchase of an article (prefills a new receipt line). */
+export async function lastPurchase(articleId: string): Promise<{
+  unitPrice: number;
+  discountPercent: number;
+  vatRate: number;
+} | null> {
+  const { data } = await supabase
+    .from('stock_document_lines')
+    .select('unit_price, discount_percent, vat_rate, stock_documents!inner(status, kind, posted_at)')
+    .eq('article_id', articleId)
+    .eq('stock_documents.status', 'posted')
+    .eq('stock_documents.kind', 'receipt')
+    // Ordering by a to-one embedded column (PostgREST 11+).
+    .order('stock_documents(posted_at)', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (!data) return null;
+  return {
+    unitPrice: Number(data.unit_price),
+    discountPercent: Number(data.discount_percent),
+    vatRate: Number(data.vat_rate),
+  };
+}
+
+// ---------------------------------------------------------------- Stock
+
+export interface StockRow {
+  articleId: string;
+  qtyIn: number;
+  qtyOut: number;
+  quantity: number;
+  value: number;
+}
+
+export function useStockReport(issuerId: string | null, warehouseId: string | null, date: string) {
+  const [rows, setRows] = useState<StockRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (!issuerId || !date) return;
+    let cancelled = false;
+    setLoading(true);
+    supabase
+      .rpc('stock_report', {
+        p_issuer_id: issuerId,
+        p_warehouse_id: warehouseId,
+        p_date: date,
+      })
+      .then(({ data, error: e }) => {
+        if (cancelled) return;
+        if (e) setError(e.message);
+        else {
+          setError(null);
+          setRows(
+            ((data ?? []) as Row[]).map((r) => ({
+              articleId: r.article_id as string,
+              qtyIn: Number(r.qty_in),
+              qtyOut: Number(r.qty_out),
+              quantity: Number(r.quantity),
+              value: Number(r.value),
+            })),
+          );
+        }
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [issuerId, warehouseId, date, version]);
+
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  return { rows, loading, error, reload };
+}
+
+export type MovementKind = 'receipt' | 'opening' | 'consumption' | 'writeoff' | 'back_to_stock' | 'cancel';
+
+export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
+  receipt: 'Prevzem',
+  opening: 'Začetno stanje',
+  consumption: 'Odprt / porabljen',
+  writeoff: 'Odpis (zavržen)',
+  back_to_stock: 'Vrnjen na zalogo',
+  cancel: 'Storno',
+};
+
+export interface Movement {
+  id: string;
+  warehouseId: string;
+  kind: MovementKind;
+  quantity: number;
+  value: number;
+  quantityAfter: number;
+  valueAfter: number;
+  documentId: string | null;
+  documentNumber: string | null;
+  supplierName: string | null;
+  lot: string | null;
+  roomId: string | null;
+  occurredOn: string;
+  createdAt: string;
+  createdByName: string | null;
+}
+
+/** An article's ledger (Dnevnik), oldest first. */
+export async function loadArticleLedger(articleId: string, warehouseId: string | null): Promise<{ movements: Movement[]; error?: string }> {
+  let query = supabase
+    .from('stock_movements')
+    .select(
+      'id, warehouse_id, kind, quantity, value, quantity_after, value_after, document_id, room_id, occurred_on, created_at, created_by_name, stock_documents(number, suppliers(name)), material_items(lot), stock_document_lines(lot)',
+    )
+    .eq('article_id', articleId)
+    .order('created_at')
+    .limit(2000);
+  if (warehouseId) query = query.eq('warehouse_id', warehouseId);
+  const { data, error } = await query;
+  if (error) return { movements: [], error: error.message };
+  return {
+    movements: ((data ?? []) as Row[]).map((r) => {
+      const doc = r.stock_documents as {
+        number: string | null;
+        suppliers: { name: string } | null;
+      } | null;
+      return {
+        id: r.id as string,
+        warehouseId: r.warehouse_id as string,
+        kind: r.kind as MovementKind,
+        quantity: Number(r.quantity),
+        value: Number(r.value),
+        quantityAfter: Number(r.quantity_after),
+        valueAfter: Number(r.value_after),
+        documentId: (r.document_id as string | null) ?? null,
+        documentNumber: doc?.number ?? null,
+        supplierName: doc?.suppliers?.name ?? null,
+        lot: (r.material_items as { lot: string | null } | null)?.lot ?? (r.stock_document_lines as { lot: string | null } | null)?.lot ?? null,
+        roomId: (r.room_id as string | null) ?? null,
+        occurredOn: r.occurred_on as string,
+        createdAt: r.created_at as string,
+        createdByName: (r.created_by_name as string | null) ?? null,
+      };
+    }),
+  };
+}
+
+export interface LotStock {
+  lot: string | null;
+  expiryDate: string | null;
+  count: number;
+  /** Where the packages came from: receipt number + supplier. */
+  sources: string[];
+}
+
+/** Packages of an article still in stock, by LOT and expiry (with their receipts). */
+export async function loadArticleLots(articleId: string, warehouseId: string | null): Promise<LotStock[]> {
+  let query = supabase
+    .from('material_items')
+    .select('lot, expiry_date, stock_document_lines(stock_documents(number, suppliers(name)))')
+    .eq('product_id', articleId)
+    .eq('status', 'in_stock');
+  if (warehouseId) query = query.eq('warehouse_id', warehouseId);
+  const { data } = await query.order('expiry_date', { nullsFirst: false });
+  const groups = new Map<string, LotStock>();
+  for (const r of (data ?? []) as Row[]) {
+    const key = `${r.lot ?? ''}|${r.expiry_date ?? ''}`;
+    const g = groups.get(key) ?? {
+      lot: (r.lot as string | null) ?? null,
+      expiryDate: (r.expiry_date as string | null) ?? null,
+      count: 0,
+      sources: [],
+    };
+    g.count++;
+    const line = r.stock_document_lines as {
+      stock_documents: {
+        number: string | null;
+        suppliers: { name: string } | null;
+      } | null;
+    } | null;
+    const doc = line?.stock_documents;
+    const source = doc ? `${doc.number ?? 'osnutek'}${doc.suppliers?.name ? ` · ${doc.suppliers.name}` : ''}` : 'brez prevzema';
+    if (!g.sources.includes(source)) g.sources.push(source);
+    groups.set(key, g);
+  }
+  return [...groups.values()];
+}

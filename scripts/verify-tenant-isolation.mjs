@@ -738,6 +738,60 @@ async function main() {
     check('a browser cannot read invoice numbering', !!sequenceRead || !sequences || sequences.length === 0, `${sequences?.length ?? 0} row(s) visible`);
   }
 
+  // 4y. Skladišče (068_warehouse.sql) — account 2 can't read or write account
+  // 1's suppliers, warehouses, stock documents, lines, ledger or balances,
+  // can't use account 1's issuer for its own articles / warehouses /
+  // documents, and can't post or cancel account 1's documents.
+  if (account1PracticeId) {
+    const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    const ownPracticeId = account2Practice?.practice_id;
+    const { error: supplierSpoof } = await client2.from('suppliers').insert({ practice_id: account1PracticeId, name: 'Spoof' });
+    check("account 2 cannot add a supplier to account 1's practice", !!supplierSpoof, supplierSpoof ? supplierSpoof.message : 'insert unexpectedly succeeded');
+    for (const table of ['suppliers', 'warehouses', 'stock_documents', 'stock_document_lines', 'stock_movements', 'stock_balances']) {
+      const { data: leaked } = await client2.from(table).select('practice_id').eq('practice_id', account1PracticeId).limit(5);
+      check(`account 2 cannot read account 1's ${table}`, !leaked || leaked.length === 0, `${leaked?.length ?? 0} row(s) visible`);
+    }
+    const { data: sequences } = await client2.from('stock_doc_sequences').select('issuer_id').limit(1);
+    check('a browser cannot read stock document numbering', !sequences || sequences.length === 0, `${sequences?.length ?? 0} row(s) visible`);
+    const { data: account1Issuer } = await client1.from('issuers').select('id').limit(1).maybeSingle();
+    const { data: account1Warehouse } = await client1.from('warehouses').select('id, issuer_id').limit(1).maybeSingle();
+    if (account1Issuer) {
+      const { data: whSpoof, error: whSpoofError } = await client2
+        .from('warehouses')
+        .insert({ practice_id: ownPracticeId, issuer_id: account1Issuer.id, name: 'Spoof' })
+        .select('id');
+      check("account 2 cannot add a warehouse to account 1's issuer", !!whSpoofError, whSpoofError ? whSpoofError.message : `insert unexpectedly succeeded (${whSpoof?.length ?? 0})`);
+      const { data: articleSpoof, error: articleSpoofError } = await client2
+        .from('material_products')
+        .insert({ practice_id: ownPracticeId, issuer_id: account1Issuer.id, name: 'Spoof' })
+        .select('id');
+      check("account 2 cannot add an article as account 1's issuer", !!articleSpoofError, articleSpoofError ? articleSpoofError.message : `insert unexpectedly succeeded (${articleSpoof?.length ?? 0})`);
+      if (articleSpoof?.length) await client2.from('material_products').delete().eq('id', articleSpoof[0].id);
+      const { data: report } = await client2.rpc('stock_report', { p_issuer_id: account1Issuer.id, p_warehouse_id: null, p_date: '2100-01-01' });
+      check("account 2 cannot see account 1's stock report", !report || report.length === 0, `${report?.length ?? 0} row(s) visible`);
+    }
+    if (account1Warehouse) {
+      const { data: docSpoof, error: docSpoofError } = await client2
+        .from('stock_documents')
+        .insert({ practice_id: ownPracticeId, issuer_id: account1Warehouse.issuer_id, warehouse_id: account1Warehouse.id, kind: 'receipt' })
+        .select('id');
+      check("account 2 cannot create a receipt in account 1's warehouse", !!docSpoofError, docSpoofError ? docSpoofError.message : `insert unexpectedly succeeded (${docSpoof?.length ?? 0})`);
+      if (docSpoof?.length) await client2.from('stock_documents').delete().eq('id', docSpoof[0].id);
+    }
+    const { data: account1Doc } = await client1.from('stock_documents').select('id').limit(1).maybeSingle();
+    if (account1Doc) {
+      const { error: postSpoof } = await client2.rpc('post_stock_document', { p_document_id: account1Doc.id });
+      check("account 2 cannot post account 1's stock document", !!postSpoof, postSpoof ? postSpoof.message : 'call unexpectedly succeeded');
+      const { error: cancelSpoof } = await client2.rpc('cancel_stock_document', { p_document_id: account1Doc.id });
+      check("account 2 cannot cancel account 1's stock document", !!cancelSpoof, cancelSpoof ? cancelSpoof.message : 'call unexpectedly succeeded');
+      const { data: account1Article } = await client1.from('material_products').select('id').limit(1).maybeSingle();
+      const { error: lineSpoof } = await client2
+        .from('stock_document_lines')
+        .insert({ document_id: account1Doc.id, practice_id: account1PracticeId, article_id: account1Article?.id, quantity: 1 });
+      check("account 2 cannot add a line to account 1's stock document", !!lineSpoof, lineSpoof ? lineSpoof.message : 'insert unexpectedly succeeded');
+    }
+  }
+
   // 5. Account 2 can create its own patient, and account 1 still can't see it.
   // patients.practice_id has no auto-stamp trigger (it's the root table, no
   // parent row to derive it from) — the real app sets it explicitly via

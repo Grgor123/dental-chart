@@ -20,10 +20,13 @@
 // for "Domov", added alongside this file's app-wide rollout). The generic
 // userLabel default below is only ever seen on the dev-only mockup, which
 // has no session/practice to read from.
+import { useAppNav } from '../../contexts/AppNavContext';
+
 const SUBMENU_ITEMS = [
   { key: 'koledar', label: 'Koledar' },
   { key: 'storitve', label: 'Storitve' },
   { key: 'racuni', label: 'Računi' },
+  { key: 'skladisce', label: 'Skladišče' },
   { key: 'sporocila', label: 'Sporočila' },
   { key: 'eposta', label: 'E-pošta' },
   { key: 'nastavitve', label: 'Nastavitve' },
@@ -71,6 +74,8 @@ interface AppNavShellProps {
       list (Invoices.tsx). Omitted on the dev-only mockup, and on the
       invoice pages themselves (already there). */
   onNavigateInvoices?: () => void;
+  /** "Skladišče" — defaults to the app-wide navigation (AppNavContext). */
+  onNavigateWarehouse?: () => void;
 }
 
 export function AppNavShell({
@@ -83,7 +88,10 @@ export function AppNavShell({
   onNavigateEmail,
   onNavigateSettings,
   onNavigateInvoices,
+  onNavigateWarehouse,
 }: AppNavShellProps) {
+  const nav = useAppNav();
+  const goWarehouse = onNavigateWarehouse ?? nav.goWarehouse;
   return (
     <div className="flex w-full flex-col">
       <div className="flex items-center justify-between bg-[#5CE1E6] px-4 py-2">
@@ -133,7 +141,9 @@ export function AppNavShell({
                       ? onNavigateSettings
                       : key === 'racuni'
                         ? onNavigateInvoices
-                        : undefined
+                        : key === 'skladisce'
+                          ? goWarehouse
+                          : undefined
             }
             className={`rounded-full px-3 py-1.5 text-sm font-medium ${
               key === activeSubmenu

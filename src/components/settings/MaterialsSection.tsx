@@ -1,16 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { usePracticeContext } from '../../contexts/PracticeContext';
 import {
   formatDateSl,
   isExpired,
   materialLabel,
   searchMaterialRecall,
+  searchRecallReceipts,
   searchStockForRecall,
   setItemStatus,
-  useMaterialProducts,
+  supplyLabel,
   useMaterialSettings,
   type MaterialItem,
   type RecallHit,
+  type RecallReceipt,
+  type SupplySource,
 } from '../../hooks/useMaterials';
 import { useRooms } from '../../hooks/useRooms';
 import { logPatientAccess } from '../../hooks/useAuditLog';
@@ -22,7 +25,7 @@ import { StockPanel } from '../materials/StockPanel';
 //   Zaloga      receiving, opening, stock and expiry warnings (StockPanel).
 //   Sledljivost — a recall: every patient who received a product (name or
 //                 code) and/or lot, with visit, teeth and dentist; printable.
-//   Izdelki     — the practice's product names, given on the first scan.
+//   (Izdelki moved to Skladišče → Artikli with migration 068.)
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -41,6 +44,7 @@ function recallPrintHtml(practiceName: string | null, query: string, hits: Recal
         <td>${escapeHtml(h.serial ?? '')}</td>
         <td>${escapeHtml(formatDateSl(h.expiryDate))}</td>
         <td>${escapeHtml(h.signedByName ?? h.createdByName ?? '')}</td>
+        <td>${escapeHtml(supplyLabel(h.supply))}</td>
       </tr>`,
     )
     .join('');
@@ -63,31 +67,23 @@ function recallPrintHtml(practiceName: string | null, query: string, hits: Recal
 </style></head><body>
   <h1>Sledljivost materialov in medicinskih pripomočkov</h1>
   <p>${escapeHtml(practiceName ?? '')} · Iskanje: ${escapeHtml(query)} · Zadetkov: ${hits.length} · Natisnjeno ${escapeHtml(printed)}</p>
-  <table><thead><tr><th>Obisk</th><th>Pacient</th><th>Telefon</th><th>Izdelek / UDI-DI</th><th>Zob</th><th>LOT</th><th>SN</th><th>Rok upor.</th><th>Zobozdravnik</th></tr></thead>
+  <table><thead><tr><th>Obisk</th><th>Pacient</th><th>Telefon</th><th>Izdelek / UDI-DI</th><th>Zob</th><th>LOT</th><th>SN</th><th>Rok upor.</th><th>Zobozdravnik</th><th>Dobavitelj / prevzem</th></tr></thead>
   <tbody>${rows}</tbody></table>
 </body></html>`;
 }
 
 export function MaterialsSection() {
   const { practiceName } = usePracticeContext();
-  const catalogue = useMaterialProducts();
   const [product, setProduct] = useState('');
   const [lot, setLot] = useState('');
   const [hits, setHits] = useState<RecallHit[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
-  const [catalogueError, setCatalogueError] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
-  const [tab, setTab] = useState<'zaloga' | 'sledljivost' | 'izdelki'>('zaloga');
-  // Products are added from the Zaloga tab and the patient record — reload
-  // the list every time Izdelki is opened.
-  const reloadCatalogue = catalogue.reload;
-  useEffect(() => {
-    if (tab === 'izdelki') void reloadCatalogue();
-  }, [tab, reloadCatalogue]);
+  const [tab, setTab] = useState<'zaloga' | 'sledljivost'>('zaloga');
   // Packages of the searched product/lot still in stock or open — to withdraw.
-  const [stockHits, setStockHits] = useState<MaterialItem[]>([]);
+  const [stockHits, setStockHits] = useState<(MaterialItem & { supply: SupplySource | null })[]>([]);
+  // The deliveries that brought the product / LOT in (Skladišče receipts).
+  const [receipts, setReceipts] = useState<RecallReceipt[]>([]);
   const { rooms } = useRooms();
   // MDR switch off: stock only — no recall, no MDR columns.
   const mdrEnabled = useMaterialSettings().settings.mdrEnabled;
@@ -108,8 +104,13 @@ export function MaterialsSection() {
       return;
     }
     setSearching(true);
-    const [result, inStock] = await Promise.all([searchMaterialRecall(code, lotQuery), searchStockForRecall(code, lotQuery)]);
+    const [result, inStock, delivered] = await Promise.all([
+      searchMaterialRecall(code, lotQuery),
+      searchStockForRecall(code, lotQuery),
+      searchRecallReceipts(code, lotQuery),
+    ]);
     setStockHits(inStock);
+    setReceipts(delivered);
     setSearching(false);
     setSearchError(result.error ?? null);
     setHits(result.hits);
@@ -125,9 +126,6 @@ export function MaterialsSection() {
   }
 
   const patientCount = hits ? new Set(hits.map((h) => h.patientId)).size : 0;
-  const shownProducts = catalogue.products.filter(
-    (p) => !filter.trim() || `${p.name} ${p.productCode}`.toLowerCase().includes(filter.trim().toLowerCase()),
-  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -136,7 +134,6 @@ export function MaterialsSection() {
           [
             ['zaloga', 'Zaloga'],
             ['sledljivost', 'Sledljivost (odpoklic)'],
-            ['izdelki', 'Izdelki'],
           ] as const
         )
           .filter(([key]) => mdrEnabled || key !== 'sledljivost')
@@ -217,6 +214,7 @@ export function MaterialsSection() {
                       {i.status === 'open'
                         ? `odprt${i.roomId ? ` — ${rooms.find((r) => r.id === i.roomId)?.name ?? ''}` : ''}`
                         : 'na zalogi'}
+                      {i.supply && ` · iz: ${supplyLabel(i.supply)}`}
                     </span>
                     <button
                       type="button"
@@ -234,9 +232,44 @@ export function MaterialsSection() {
               </ul>
             </div>
           )}
+          {hits && receipts.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <h3 className="text-sm font-semibold text-[var(--ink,#1c2624)]">Dobave ({receipts.length}) — od koga in kdaj je prišlo</h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--ink,#1c2624)] text-[var(--ink-soft,#45524f)]">
+                      <th className="py-1.5 pr-3">Prevzem</th>
+                      <th className="py-1.5 pr-3">Datum</th>
+                      <th className="py-1.5 pr-3">Dobavitelj</th>
+                      <th className="py-1.5 pr-3">Račun / dobavnica</th>
+                      <th className="py-1.5 pr-3">Izdelek</th>
+                      <th className="py-1.5 pr-3">LOT</th>
+                      <th className="py-1.5 pr-3">Rok upor.</th>
+                      <th className="py-1.5 pr-3 text-right">Količina</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {receipts.map((r) => (
+                      <tr key={r.lineId} className="border-b border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)]">
+                        <td className="py-1.5 pr-3 font-mono">{r.supply.receiptNumber}</td>
+                        <td className="py-1.5 pr-3 whitespace-nowrap">{formatDateSl(r.supply.receiptDate)}</td>
+                        <td className="py-1.5 pr-3">{r.supply.supplierName ?? '—'}</td>
+                        <td className="py-1.5 pr-3">{[r.supply.supplierInvoice, r.supply.deliveryNote].filter(Boolean).join(' / ') || '—'}</td>
+                        <td className="py-1.5 pr-3">{r.productName}</td>
+                        <td className="py-1.5 pr-3 font-mono">{r.lot ?? '—'}</td>
+                        <td className="py-1.5 pr-3 whitespace-nowrap">{formatDateSl(r.expiryDate)}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums">{r.quantity}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           {hits &&
             (hits.length === 0 ? (
-              <p className="text-sm italic text-[var(--muted,#6f7c79)]">Ni zadetkov.</p>
+              <p className="text-sm italic text-[var(--muted,#6f7c79)]">{receipts.length ? 'Noben pacient tega še ni prejel.' : 'Ni zadetkov.'}</p>
             ) : (
               <>
                 <p className="text-xs text-[var(--ink-soft,#45524f)]">
@@ -257,6 +290,7 @@ export function MaterialsSection() {
                         <th className="py-1.5 pr-3">SN</th>
                         <th className="py-1.5 pr-3">Rok upor.</th>
                         <th className="py-1.5 pr-3">Zobozdravnik</th>
+                        <th className="py-1.5 pr-3">Dobavitelj / prevzem</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -279,6 +313,18 @@ export function MaterialsSection() {
                             {formatDateSl(h.expiryDate)}
                           </td>
                           <td className="py-1.5 pr-3">{h.signedByName ?? h.createdByName}</td>
+                          <td className="py-1.5 pr-3">
+                            {h.supply ? (
+                              <>
+                                {h.supply.supplierName ?? '—'}
+                                <span className="block text-[var(--muted,#6f7c79)]">
+                                  prevzem {h.supply.receiptNumber} · {formatDateSl(h.supply.receiptDate)}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-[var(--muted,#6f7c79)]">ni prevzema</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -289,138 +335,6 @@ export function MaterialsSection() {
         </section>
       )}
 
-      {tab === 'izdelki' && (
-        <section className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 className="text-base font-semibold text-[var(--ink,#1c2624)]">Izdelki</h2>
-              <p className="text-xs text-[var(--ink-soft,#45524f)]">
-                Naziv vpišete ob prvem skeniranju izdelka. Sprememba naziva velja za nova skeniranja. »Enkratna uporaba« (implantat, kostni
-                nadomestek …): paket se ob zapisu pri pacientu označi kot porabljen.
-              </p>
-            </div>
-            <input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Išči izdelek …"
-              className="w-56 rounded border border-[var(--line,#ccd6d4)] px-2 py-1.5 text-sm"
-            />
-          </div>
-          {(catalogue.error || catalogueError) && (
-            <p className="text-xs text-[var(--danger,#b3261e)]">{catalogueError ?? catalogue.error}</p>
-          )}
-          {catalogue.loading ? (
-            <p className="text-sm text-[var(--muted,#6f7c79)]">Nalagam …</p>
-          ) : shownProducts.length === 0 ? (
-            <p className="text-sm italic text-[var(--muted,#6f7c79)]">
-              {catalogue.products.length === 0 ? 'Še ni skeniranih izdelkov.' : 'Ni zadetkov.'}
-            </p>
-          ) : (
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-[var(--ink,#1c2624)] text-xs text-[var(--ink-soft,#45524f)]">
-                  <th className="py-1.5 pr-3">Naziv</th>
-                  <th className="py-1.5 pr-3">UDI-DI</th>
-                  <th className="py-1.5 pr-3">Vrsta kode</th>
-                  {mdrEnabled && <th className="py-1.5 pr-3">Sledi MDR</th>}
-                  {mdrEnabled && <th className="py-1.5 pr-3">Enkratna uporaba</th>}
-                  <th className="py-1.5" />
-                </tr>
-              </thead>
-              <tbody>
-                {shownProducts.map((p) => (
-                  <tr key={p.id} className="border-b border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)]">
-                    <td className="py-1.5 pr-3">
-                      {editing?.id === p.id ? (
-                        <input
-                          autoFocus
-                          value={editing.name}
-                          onChange={(e) => setEditing({ id: p.id, name: e.target.value })}
-                          onKeyDown={async (e) => {
-                            if (e.key === 'Escape') setEditing(null);
-                            if (e.key === 'Enter') {
-                              const result = await catalogue.renameProduct(p.id, editing.name);
-                              setCatalogueError(result.error ?? null);
-                              if (!result.error) setEditing(null);
-                            }
-                          }}
-                          className="w-full rounded border border-[var(--line,#ccd6d4)] px-2 py-1 text-sm"
-                        />
-                      ) : (
-                        p.name
-                      )}
-                    </td>
-                    <td className="py-1.5 pr-3 font-mono text-xs">{p.productCode}</td>
-                    <td className="py-1.5 pr-3 text-xs">{p.codeType === 'gs1' ? 'GS1' : 'HIBC'}</td>
-                    {mdrEnabled && (
-                      <td className="py-1.5 pr-3 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={p.trackMdr}
-                          aria-label="Sledi podatkom MDR"
-                          onChange={async (e) => {
-                            const result = await catalogue.setFlags(
-                              p.id,
-                              e.target.checked ? { trackMdr: true } : { trackMdr: false, singleUse: false },
-                            );
-                            setCatalogueError(result.error ?? null);
-                          }}
-                        />
-                      </td>
-                    )}
-                    {mdrEnabled && (
-                      <td className="py-1.5 pr-3 text-xs">
-                        <input
-                          type="checkbox"
-                          checked={p.singleUse}
-                          disabled={!p.trackMdr}
-                          aria-label="En paket za enega pacienta"
-                          onChange={async (e) => {
-                            const result = await catalogue.setFlags(p.id, { singleUse: e.target.checked });
-                            setCatalogueError(result.error ?? null);
-                          }}
-                        />
-                      </td>
-                    )}
-                    <td className="py-1.5 text-right">
-                      {editing?.id === p.id ? (
-                        <span className="flex justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const result = await catalogue.renameProduct(p.id, editing.name);
-                              setCatalogueError(result.error ?? null);
-                              if (!result.error) setEditing(null);
-                            }}
-                            className="rounded bg-[var(--accent,#2e6e62)] px-2 py-1 text-xs font-semibold text-white"
-                          >
-                            Shrani
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditing(null)}
-                            className="rounded border border-[var(--line,#ccd6d4)] px-2 py-1 text-xs"
-                          >
-                            Prekliči
-                          </button>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setEditing({ id: p.id, name: p.name })}
-                          className="rounded border border-[var(--line,#ccd6d4)] px-2 py-1 text-xs"
-                        >
-                          Preimenuj
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </section>
-      )}
     </div>
   );
 }

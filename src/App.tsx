@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { ConfirmDialog } from './components/ui/ConfirmDialog';
 import { useAuth } from './hooks/useAuth';
 import { SetPassword } from './pages/SetPassword';
 import { AUTH_LINK } from './lib/supabase';
@@ -13,6 +14,8 @@ import { InvoiceEditor } from './pages/InvoiceEditor';
 import { StatusShowcase } from './pages/StatusShowcase';
 import { PatientPageMockup } from './pages/PatientPageMockup';
 import { PracticeProvider, usePracticeContext } from './contexts/PracticeContext';
+import { AppNavContext } from './contexts/AppNavContext';
+import { Warehouse } from './pages/Warehouse';
 import type { PatientListItem } from './hooks/usePatients';
 
 // TEMPORARY: dev-only routing for StatusShowcase/PatientPageMockup, driven
@@ -47,6 +50,7 @@ type Route =
   | { page: 'email' }
   | { page: 'settings'; section?: string }
   | { page: 'invoices' }
+  | { page: 'warehouse' }
   // One invoice; `returnTo` is where its back link goes (the patient record
   // or the Računi list), kept when hopping to a credit note and back.
   | { page: 'invoice'; invoiceId: string; returnTo: Route };
@@ -89,6 +93,16 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   // the section you're already in starts it afresh (cleared search, today's
   // date, first tab ...) instead of doing nothing.
   const [navCount, setNavCount] = useState(0);
+  // A form with unsaved changes (e.g. a Skladišče receipt) asks before leaving.
+  const leaveGuard = useRef<(() => boolean) | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const setLeaveGuard = useCallback((guard: (() => boolean) | null) => {
+    leaveGuard.current = guard;
+  }, []);
+  const confirmLeave = useCallback((action: () => void) => {
+    if (leaveGuard.current?.()) setPendingLeave(() => action);
+    else action();
+  }, []);
 
   if (loading) return null;
   if (error) return <p className="p-6 text-sm text-[var(--danger,#b3261e)]">{error}</p>;
@@ -97,129 +111,170 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
     setRoute({ page: 'chart', patientId: patient.patientId, patientLabel, patient });
   }
   function go(next: Route) {
-    setRoute(next);
-    setNavCount((n) => n + 1);
+    confirmLeave(() => {
+      leaveGuard.current = null;
+      setRoute(next);
+      setNavCount((n) => n + 1);
+    });
   }
   const goList = () => go({ page: 'list' });
   const goCalendar = () => go({ page: 'calendar' });
   const goEmail = () => go({ page: 'email' });
   const goSettings = () => go({ page: 'settings' });
   const goInvoices = () => go({ page: 'invoices' });
+  const goWarehouse = () => go({ page: 'warehouse' });
 
-  if (route.page === 'invoice') {
-    const { returnTo } = route;
-    return (
-      <InvoiceEditor
-        key={route.invoiceId}
-        invoiceId={route.invoiceId}
-        onBack={() => setRoute(returnTo)}
-        backLabel={returnTo.page === 'chart' ? `Nazaj na pacienta ${returnTo.patientLabel}` : 'Nazaj na seznam računov'}
-        onBackToInvoices={returnTo.page === 'chart' ? goInvoices : undefined}
-        onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo })}
-        onSignOut={onSignOut}
-        onNavigateHome={goList}
-        onNavigateStoritve={goList}
-        onNavigateCalendar={goCalendar}
-        onNavigateEmail={goEmail}
-        onNavigateSettings={goSettings}
-        onNavigateInvoiceSettings={() => go({ page: 'settings', section: 'racuni' })}
-        onNavigateProfileSettings={() => go({ page: 'settings', section: 'profil' })}
-        onNavigateInvoices={goInvoices}
-      />
-    );
-  }
+  return (
+    <AppNavContext.Provider value={{ goWarehouse, setLeaveGuard, confirmLeave }}>
+      {page()}
+      {pendingLeave && (
+        <ConfirmDialog
+          confirmLabel="Zapusti brez shranjevanja"
+          onCancel={() => setPendingLeave(null)}
+          onConfirm={() => {
+            const action = pendingLeave;
+            setPendingLeave(null);
+            leaveGuard.current = null;
+            action();
+          }}
+        >
+          Spremembe niso shranjene in se bodo izgubile. Zapustim brez shranjevanja?
+        </ConfirmDialog>
+      )}
+    </AppNavContext.Provider>
+  );
 
-  if (route.page === 'invoices') {
+  function page() {
+    if (route.page === 'warehouse') {
+      return (
+        <Warehouse
+          key={navCount}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoices={goInvoices}
+          onNavigateWarehouse={goWarehouse}
+        />
+      );
+    }
+
+    if (route.page === 'invoice') {
+      const { returnTo } = route;
+      return (
+        <InvoiceEditor
+          key={route.invoiceId}
+          invoiceId={route.invoiceId}
+          onBack={() => setRoute(returnTo)}
+          backLabel={returnTo.page === 'chart' ? `Nazaj na pacienta ${returnTo.patientLabel}` : 'Nazaj na seznam računov'}
+          onBackToInvoices={returnTo.page === 'chart' ? goInvoices : undefined}
+          onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo })}
+          onSignOut={onSignOut}
+          onNavigateHome={goList}
+          onNavigateStoritve={goList}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoiceSettings={() => go({ page: 'settings', section: 'racuni' })}
+          onNavigateProfileSettings={() => go({ page: 'settings', section: 'profil' })}
+          onNavigateInvoices={goInvoices}
+        />
+      );
+    }
+
+    if (route.page === 'invoices') {
+      return (
+        <Invoices
+          key={navCount}
+          onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo: { page: 'invoices' } })}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoices={goInvoices}
+        />
+      );
+    }
+
+    if (route.page === 'chart') {
+      return (
+        <PatientChart
+          key={navCount}
+          patientId={route.patientId}
+          patientLabel={route.patientLabel}
+          patient={route.patient}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoices={goInvoices}
+          onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo: route })}
+        />
+      );
+    }
+
+    if (route.page === 'calendar') {
+      return (
+        <Calendar
+          key={navCount}
+          onBack={goList}
+          onSelectPatient={selectPatient}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateTeamSettings={() => go({ page: 'settings', section: 'ekipa' })}
+          onNavigateInvoices={goInvoices}
+        />
+      );
+    }
+
+    if (route.page === 'email') {
+      return (
+        <EmailTemplates
+          key={navCount}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoices={goInvoices}
+        />
+      );
+    }
+
+    if (route.page === 'settings') {
+      return (
+        <Settings
+          key={`${navCount}-${route.section ?? 'default'}`}
+          initialSection={route.section}
+          onNavigateInvoices={goInvoices}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+        />
+      );
+    }
+
     return (
-      <Invoices
+      <PatientList
         key={navCount}
-        onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo: { page: 'invoices' } })}
-        onBack={goList}
-        onSignOut={onSignOut}
-        onNavigateCalendar={goCalendar}
-        onNavigateEmail={goEmail}
-        onNavigateSettings={goSettings}
-        onNavigateInvoices={goInvoices}
-      />
-    );
-  }
-
-  if (route.page === 'chart') {
-    return (
-      <PatientChart
-        key={navCount}
-        patientId={route.patientId}
-        patientLabel={route.patientLabel}
-        patient={route.patient}
-        onBack={goList}
-        onSignOut={onSignOut}
-        onNavigateCalendar={goCalendar}
-        onNavigateEmail={goEmail}
-        onNavigateSettings={goSettings}
-        onNavigateInvoices={goInvoices}
-        onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo: route })}
-      />
-    );
-  }
-
-  if (route.page === 'calendar') {
-    return (
-      <Calendar
-        key={navCount}
-        onBack={goList}
         onSelectPatient={selectPatient}
         onSignOut={onSignOut}
         onNavigateCalendar={goCalendar}
         onNavigateEmail={goEmail}
         onNavigateSettings={goSettings}
-        onNavigateTeamSettings={() => go({ page: 'settings', section: 'ekipa' })}
+        onNavigateStoritve={goList}
         onNavigateInvoices={goInvoices}
+        onNavigateMaterials={() => go({ page: 'settings', section: 'materiali' })}
       />
     );
   }
-
-  if (route.page === 'email') {
-    return (
-      <EmailTemplates
-        key={navCount}
-        onBack={goList}
-        onSignOut={onSignOut}
-        onNavigateCalendar={goCalendar}
-        onNavigateEmail={goEmail}
-        onNavigateSettings={goSettings}
-        onNavigateInvoices={goInvoices}
-      />
-    );
-  }
-
-  if (route.page === 'settings') {
-    return (
-      <Settings
-        key={`${navCount}-${route.section ?? 'default'}`}
-        initialSection={route.section}
-        onNavigateInvoices={goInvoices}
-        onBack={goList}
-        onSignOut={onSignOut}
-        onNavigateCalendar={goCalendar}
-        onNavigateEmail={goEmail}
-        onNavigateSettings={goSettings}
-      />
-    );
-  }
-
-  return (
-    <PatientList
-      key={navCount}
-      onSelectPatient={selectPatient}
-      onSignOut={onSignOut}
-      onNavigateCalendar={goCalendar}
-      onNavigateEmail={goEmail}
-      onNavigateSettings={goSettings}
-      onNavigateStoritve={goList}
-      onNavigateInvoices={goInvoices}
-      onNavigateMaterials={() => go({ page: 'settings', section: 'materiali' })}
-    />
-  );
 }
 
 export default App;

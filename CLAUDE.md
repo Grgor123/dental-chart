@@ -146,12 +146,23 @@ src/
       IssuersSection.tsx       # Nastavitve → Izdajatelji: issuers, payment
                                 # methods, FURS per issuer, shared Tiskanje —
                                 # see "Izdajatelji" below
-      MaterialsSection.tsx     # Nastavitve → Materiali: Zaloga / Sledljivost /
-                                # Izdelki — see "Material stock and MDR" below
+      MaterialsSection.tsx     # Nastavitve → Materiali: Zaloga (opening,
+                                # products expandable per ordinacija) /
+                                # Sledljivost — see "Material stock and MDR"
+    warehouse/                 # Skladišče page tabs — see "Skladišče" below
+      DocumentsTab.tsx         # Dokumenti: receipts list
+      ReceiptEditor.tsx        # One Prevzem / Začetno stanje (scan, lines,
+                                # discount, extra costs, invoice check)
+      StockTab.tsx             # Zaloga on a date + Dnevnik (ledger) dialog
+      ArticlesTab.tsx          # Artikli (+ ArticleImportDialog.tsx, CSV/xlsx)
+      SuppliersTab.tsx         # Dobavitelji
+      WarehousesTab.tsx        # Skladišča
+      parts.tsx                # Shared inputs/buttons
     materials/
       ScanParts.tsx            # Scan field (scanner + camera), confirmation
                                 # card (new product, FEFO, expired, room)
-      StockPanel.tsx           # Zaloga: Prevzem, Odpiranje, stock lists, settings
+      StockPanel.tsx           # Zaloga: Odpiranje, products (open per room +
+                                # stock by LOT), settings
       MaterialsPanel.tsx       # Patient record → Materiali tab (MDR)
       CameraScanner.tsx        # zxing camera scanning
     consents/
@@ -197,6 +208,8 @@ src/
   types/
     dental.ts                  # All TypeScript types (see below)
   contexts/
+    AppNavContext.tsx          # goWarehouse + the unsaved-changes leave guard
+                                # (setLeaveGuard / confirmLeave) for every page
     PracticeContext.tsx        # PracticeProvider + usePracticeContext() —
                                 # wraps usePractice.ts so practiceId/
                                 # practiceName are readable anywhere under
@@ -251,7 +264,11 @@ src/
     useIssuers.ts               # Izdajatelji: details, payment methods, ZZZS
                                 # switch, default — see "Izdajatelji" below
     useMaterials.ts             # Material catalogue, stock, MDR usages,
-                                # expiry alerts — see "Material stock and MDR"
+                                # expiry alerts, recall (with supplier) — see
+                                # "Material stock and MDR"
+    useWarehouse.ts             # Skladišče: articles, suppliers, warehouses,
+                                # documents, documentAmounts(), stock report,
+                                # ledger — see "Skladišče"
     useInvoices.ts              # Invoice list + one invoice (draft edit,
                                 # issue, storno, mark paid, send by email)
     useHealthQuestionnaire.ts   # One patient's health questionnaires: latest
@@ -361,6 +378,7 @@ src/
                                 # Podatki za račune tabs
     Invoices.tsx                # "Računi" page — every invoice, filters,
                                 # sum, "+ Nov račun"
+    Warehouse.tsx               # "Skladišče" page (issuer pills + CardTabs)
     InvoiceEditor.tsx           # One invoice: draft editor (lines from the
                                 # price list, payer) or issued view (print,
                                 # email, storno) + live A4 preview
@@ -556,7 +574,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`067_split_bill.sql` — all confirmed run (016–019 are the
+`069_receipt_amounts.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -578,9 +596,10 @@ consents (Soglasja)" — 059's signing tablets were removed again by 060; 061 tr
 predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
-and one bill → several invoices, see "Izdajatelji"). `supabase/schema.sql`
+and one bill → several invoices, see "Izdajatelji"; 068–069 Skladišče, see
+"Skladišče"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(067 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(069 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3469,13 +3488,18 @@ the clinic; MDR tracking can be switched off.
   show only product, LOT, SN, expiry (Gregor: no extra fields displayed).
 - **Catalogue** (`material_products`): named once, on first scan. Flags:
   **Sledi podatkom MDR** (on by default — Gregor) and single use (implant,
-  bone graft …: used up when recorded on a patient). Nastavitve → Materiali →
-  Izdelki edits them; the list reloads whenever the tab opens.
+  bone graft …: used up when recorded on a patient). Since migration 068 the
+  catalogue is Skladišče → Artikli (flags edited there).
 - **Stock** (`material_items`, one row per package; Nastavitve → Materiali →
-  Zaloga): **Prevzem** (scan, count), **Odpiranje** (scan → it becomes the
+  Zaloga): **Prevzem** moved to Skladišče → Dokumenti (migration 068; a button
+  links there), **Odpiranje** (scan → it becomes the
   current lot of that product in the chosen ordinacija; the previously open
-  one there is closed as used up — `open_material_item()`), lists of open
-  packages per room and of the stock by product/LOT/expiry. With several
+  one there is closed as used up — `open_material_item()`). Below, **one row
+  per product** (Gregor, 2026-11-26): closed it shows how many ordinacije have
+  it open, packages in stock and the earliest expiry; clicked open it stacks
+  every ordinacija with its open package (LOT, expiry, who opened it,
+  Porabljen / Zavrzi, or "ni odprtega paketa") and the stock by LOT (Odpri,
+  Zavrzi 1). "Razširi vse / Skrči vse", product search. With several
   ordinacije every opening asks where the package is used, preselecting the
   user's own room (Nastavitve → Ekipa: login linked to a team member with a
   room). **FEFO**: opening (or recording) a package while the same product
@@ -3493,15 +3517,16 @@ the clinic; MDR tracking can be switched off.
   teeth, package), locked once the visit is signed; shown on the chart
   printout and (ticked automatically, changeable) on the invoice.
 - **Sledljivost (odpoklic)**: search by product/LOT → every patient who got
-  it, plus the packages still in stock or open (Zavrzi).
+  it (with **Dobavitelj / prevzem** — the receipt the package came from), the
+  packages still in stock or open (Zavrzi, with their source), and **Dobave**:
+  the posted receipts that brought it in (number, date, supplier, invoice /
+  delivery note, LOT, quantity). One search shows supplier → receipt →
+  package → ordinacija → patient and tooth. Printed list has the supplier too.
 - **Tenant isolation**: section 4w (catalogue, stock, usages, opening, expiry
   settings not addable/readable/changeable across practices) — passed
   2026-11-19 (112/112).
-- **Not built (proposed by Claude, agreed by Gregor)**: a separate
-  **Skladišče** menu (Zaloga · Prevzem · Odpiranje · Artikli · Promet ·
-  Sledljivost) moving stock out of Nastavitve, plus items **for sale**
-  (sale price, VAT, issuer, EAN) and a quick **Prodaja** screen — plan phases
-  3–4 under "Izdajatelji".
+- **Skladišče** (supply side, stock value, goods for sale): built 2026-11-26,
+  see "Skladišče" below.
 
 ### Izdajatelji (issuers) — several legal entities in one practice
 
@@ -3560,12 +3585,99 @@ work; a practice with one issuer sees no difference.
 - **Tenant isolation**: section 4x (issuers, numbering, certificates and the
   Vault functions, `issue_bill`) — passed 2026-11-19 (112/112).
 - **Plan, remaining phases** (agreed 2026-11-19): 3. Skladišče menu + items
-  for sale (stock per issuer, FEFO on sale); 4. Prodaja — quick sale without
+  for sale (stock per issuer) — phase 1 built 2026-11-26, see "Skladišče"; 4. Prodaja — quick sale without
   a patient (scan → price → payment → FURS receipt); 6. reports/export per
   issuer. **Decided, not built**: invoices of a product-selling issuer
   without the buyer's name (GDPR between separate entities — Gregor: "without
   name"); printing a split bill on one sheet. **Before production**: each
   issuer's real FURS certificate from eDavki + premise registration.
+
+### Skladišče (warehouse) — phase 1
+
+**Status: built and tested by Gregor on localhost (2026-11-26)** — migrations
+068–069 run, no functions. Gregor's decisions: MDR stays clinical and
+separate; supply traceability for consumables **and** goods for sale; goods
+sold by the zavod get **no LOT / UDI / MDR** (often no UDI on them); stock
+belongs to an **issuer** (separate legal entities); valuation = **weighted
+average purchase price** (like Čebelica, chosen over FIFO); an issuer that
+isn't a VAT payer counts the supplier's **VAT as part of the cost**; supplier
+invoices only for what drives stock (no payment tracking); whole packages for
+consumables; replaces Čebelica Skladišče (CSV import of articles now, opening
+stock import later); inventura needed (later phase). Plan page for Monika:
+https://claude.ai/artifact/5BWGb91jXFjvibVteAocjb
+
+- **Menu "Skladišče"** (after Računi; `AppNavContext` gives every page's
+  AppNavShell `goWarehouse`): issuer pills (several issuers; remembered per
+  browser), tabs Dokumenti · Zaloga · Artikli · Dobavitelji · Skladišča.
+- **Artikli** = `material_products` extended (068): `issuer_id` (default
+  issuer when not given; can't change once on a document), šifra, unit, EAN,
+  sale price with VAT, VAT, za prodajo / potrošni, min. stock, location,
+  `last_purchase_price` (supplier's net unit price after discounts, prefills
+  the next receipt), archived. **With a UDI code** (`product_code`) an article
+  is kept in packages (`material_items`, LOT/expiry/SN, MDR possible);
+  **without** by quantity (no MDR — enforced). One UDI code = one issuer
+  (unique per practice). Inline editing like Cenik; CSV/xlsx import (template,
+  Čebelica column names, matched by šifra → EAN → name, nothing deleted).
+  Adding an article whose EAN/šifra an **archived** one holds offers
+  "Obnovi artikel" (found live: the unique index includes archived ones).
+- **Dobavitelji** (`suppliers`, per practice), **Skladišča** (`warehouses`,
+  per issuer; every issuer gets "Glavno skladišče" by trigger; owners add /
+  archive only an empty one).
+- **Documents** (`stock_documents` + `_lines`, numbered per issuer and year
+  `26-0001`): **Prevzem** (receipt — the supplier's invoice / delivery note
+  typed into the stock book; Gregor asked what Dokumenti is for: every change
+  of stock is a document) and **Začetno stanje** (068 booked every package in
+  stock before the warehouse as one posted opening document per issuer, value
+  0). Browsers edit drafts only (`guard_stock_document*`); posting
+  (`post_stock_document()`) numbers it, writes line values, movements and one
+  package per piece of a UDI article (`material_items.warehouse_id` /
+  `document_line_id`); **Storniraj** (`cancel_stock_document()`) only while
+  no package from it is opened/used.
+- **Receipt editor** (`ReceiptEditor.tsx`, Gregor's requests): **"+ Nov
+  prevzem" opens an empty form — nothing is saved until "Shrani osnutek" /
+  "Potrdi prevzem"**; leaving with unsaved changes (back link, Skladišče tabs,
+  issuer pills, any menu item, closing the tab) asks first — the app-wide
+  leave guard in `App.tsx` (`setLeaveGuard` / `confirmLeave`). Header:
+  supplier (+ new inline), invoice number + date, delivery note number,
+  receipt date, warehouse, note. **The scan / EAN / search field sits below
+  the lines** (Gregor); a scanned UDI fills LOT/expiry/SN, an unknown code or
+  a name not found → "+ Nov artikel »…«" right there; same article again =
+  quantity +1. Line: quantity, net price, **discount %**, **Vrednost** (net
+  line value — typeable from the invoice; then the price is derived before
+  the discount; editing price or discount recomputes the value), VAT.
+- **Amounts (069, identical in SQL `_post_stock_document` and TS
+  `documentAmounts()`):** line value → document discount spread by value →
+  **VAT per rate on the total** (as invoices do), spread over that rate's
+  lines → `vat_adjustment` on the largest line → extra costs (shipping, own
+  VAT rate) spread by value. Spreading (`_stock_allocate` / `allocate`):
+  round each part, the largest weight takes the rest. Stock value = net +
+  extra (+ VAT + extra VAT for a non-VAT-payer issuer). **"Za plačilo po
+  računu dobavitelja"** is a check (✓ or the difference); "Uskladi" absorbs up
+  to 5 €. Verified on Curaden's invoice RA-26003490 (price 4,11, discount 15 %
+  → 85,84 + 18,88 = 104,72).
+- **Ledger**: `stock_movements` (immutable; kind receipt / opening /
+  consumption / writeoff / back_to_stock / cancel, with quantity and value
+  after) + `stock_balances` per warehouse × article; `_stock_apply()` refuses
+  negative stock. **A booked package leaving stock** (opened, used on a
+  patient, discarded) takes one unit out at the average price
+  (`material_item_stock_movement` trigger); back to stock puts one back. A
+  booked package can't be deleted — discard it or cancel its receipt. A
+  package scanned only at opening (never received) stays outside stock.
+- **Zaloga**: `stock_report()` (security invoker) — received / issued / on
+  hand / average price / value on any date, per warehouse or all, below-min
+  in red, total value; **Dnevnik** per article (movements, document,
+  supplier/ordinacija, LOT) with the packages in stock and the receipt each
+  came from.
+- **Tenant isolation**: section 4y (suppliers, warehouses, documents, lines,
+  movements, balances, numbering; no warehouse/article/receipt with another
+  practice's issuer; no posting/cancelling another practice's document) —
+  added, not yet run.
+- **Next phases** (plan page): 2. zavod sales — an article on an invoice
+  issues stock (average value), quick Prodaja without a patient; 3. write-off
+  / return documents for quantity articles, room transfers if needed;
+  4. inventura (count, differences booked) and statistics (bought / sold /
+  margin); later: opening stock import from Čebelica (CSV), material cost per
+  service.
 
 ### Chart printout (A4)
 
@@ -5990,7 +6102,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-19 (Material stock and MDR traceability — UDI
+*Last updated: 2026-11-26 (Skladišče phase 1 — articles per issuer, suppliers,
+warehouses, receipts with invoice-like amounts, average-price ledger, stock
+on a date, Dnevnik, CSV import, supplier in the recall search, product rows
+per ordinacija on Materiali → Zaloga — migrations 068–069. See "Skladišče".)*
+
+*Previous entry: 2026-11-19 (Material stock and MDR traceability — UDI
 scanning, FEFO, expiry emails, MDR switch — migrations 063–064; Izdajatelji —
 several legal entities per practice, payment methods, FURS certificate and
 premise per issuer, Cenik per issuer, one bill → one invoice per issuer —

@@ -249,10 +249,12 @@ export interface MaterialItem {
   openedByName: string | null;
   closedAt: string | null;
   closedByName: string | null;
+  /** Booked in a warehouse (received through Skladišče, migration 068): never deleted, only discarded. */
+  warehouseId: string | null;
 }
 
 const ITEM_COLUMNS =
-  'id, product_id, code_type, product_code, lot, serial, expiry_date, production_date, raw_code, status, room_id, received_at, received_by_name, opened_at, opened_by_name, closed_at, closed_by_name, material_products(name, track_mdr, single_use)';
+  'id, product_id, code_type, product_code, lot, serial, expiry_date, production_date, raw_code, status, room_id, received_at, received_by_name, opened_at, opened_by_name, closed_at, closed_by_name, warehouse_id, material_products(name, track_mdr, single_use)';
 
 interface ItemRow {
   id: string;
@@ -272,6 +274,7 @@ interface ItemRow {
   opened_by_name: string | null;
   closed_at: string | null;
   closed_by_name: string | null;
+  warehouse_id: string | null;
   material_products: { name: string; track_mdr: boolean; single_use: boolean } | null;
 }
 
@@ -296,6 +299,7 @@ const toItem = (r: ItemRow): MaterialItem => ({
   openedByName: r.opened_by_name,
   closedAt: r.closed_at,
   closedByName: r.closed_by_name,
+  warehouseId: r.warehouse_id ?? null,
 });
 
 /** Every package in stock or open (the live stock). */
@@ -695,19 +699,65 @@ export function usePatientMaterials(patientId: string) {
 
 // ---------------------------------------------------------------- Recall
 
+/** Where a package came from: its Skladišče receipt (migration 068). */
+export interface SupplySource {
+  receiptNumber: string | null;
+  receiptDate: string;
+  supplierName: string | null;
+  supplierInvoice: string | null;
+  deliveryNote: string | null;
+}
+
+// material_items → its receipt line → the receipt and supplier.
+const SUPPLY_SELECT =
+  'stock_document_lines(stock_documents(number, doc_date, status, supplier_doc_number, delivery_note_number, suppliers(name)))';
+
+type SupplyRow = {
+  stock_document_lines: {
+    stock_documents: {
+      number: string | null;
+      doc_date: string;
+      status: string;
+      supplier_doc_number: string | null;
+      delivery_note_number: string | null;
+      suppliers: { name: string } | null;
+    } | null;
+  } | null;
+} | null;
+
+function toSupply(row: SupplyRow): SupplySource | null {
+  const doc = row?.stock_document_lines?.stock_documents;
+  if (!doc || doc.status === 'cancelled') return null;
+  return {
+    receiptNumber: doc.number,
+    receiptDate: doc.doc_date,
+    supplierName: doc.suppliers?.name ?? null,
+    supplierInvoice: doc.supplier_doc_number,
+    deliveryNote: doc.delivery_note_number,
+  };
+}
+
+/** "26-0001 · Curaden · 22. 9. 2026" */
+export function supplyLabel(s: SupplySource | null | undefined): string {
+  if (!s) return '';
+  return [s.supplierName, s.receiptNumber && `prevzem ${s.receiptNumber}`, formatDateSl(s.receiptDate)].filter(Boolean).join(' · ');
+}
+
 export interface RecallHit extends MaterialUsage {
   patientName: string;
   patientDob: string | null;
   patientPhone: string | null;
   visitDate: string;
   signedByName: string | null;
+  /** The receipt (and supplier) the package came from, when it was received in Skladišče. */
+  supply: SupplySource | null;
 }
 
 /** Every use of a product (code or name) and/or lot, newest first. */
 export async function searchMaterialRecall(productCode: string, lot: string): Promise<{ hits: RecallHit[]; error?: string }> {
   let query = supabase
     .from('material_usages')
-    .select(`${USAGE_COLUMNS}, patients!inner(first_name, last_name, dob, phone), visits!inner(date, signed_by_name)`)
+    .select(`${USAGE_COLUMNS}, patients!inner(first_name, last_name, dob, phone), visits!inner(date, signed_by_name), material_items(${SUPPLY_SELECT})`)
     .order('created_at', { ascending: false })
     .limit(500);
   // Characters PostgREST's or() syntax / ilike patterns would read as syntax.
@@ -721,6 +771,7 @@ export async function searchMaterialRecall(productCode: string, lot: string): Pr
   type Row = UsageRow & {
     patients: { first_name: string; last_name: string; dob: string | null; phone: string | null };
     visits: { date: string; signed_by_name: string | null };
+    material_items: SupplyRow;
   };
   return {
     hits: ((data ?? []) as unknown as Row[]).map((r) => ({
@@ -730,16 +781,17 @@ export async function searchMaterialRecall(productCode: string, lot: string): Pr
       patientPhone: r.patients.phone,
       visitDate: r.visits.date,
       signedByName: r.visits.signed_by_name,
+      supply: toSupply(r.material_items),
     })),
   };
 }
 
-/** Packages of a recalled product/lot still in stock or open — to withdraw at once. */
-export async function searchStockForRecall(productQuery: string, lot: string): Promise<MaterialItem[]> {
+/** Packages of a recalled product/lot still in stock or open — to withdraw at once (with their receipt). */
+export async function searchStockForRecall(productQuery: string, lot: string): Promise<(MaterialItem & { supply: SupplySource | null })[]> {
   const clean = (v: string) => v.trim().replace(/[,()*%\\]/g, ' ').trim();
   const code = clean(productQuery);
   const lotTrim = clean(lot);
-  let query = supabase.from('material_items').select(ITEM_COLUMNS).in('status', ['in_stock', 'open']).limit(500);
+  let query = supabase.from('material_items').select(`${ITEM_COLUMNS}, ${SUPPLY_SELECT}`).in('status', ['in_stock', 'open']).limit(500);
   if (code) {
     const { data: named } = await supabase.from('material_products').select('id').ilike('name', `%${code}%`).limit(100);
     const ids = (named ?? []).map((r) => r.id as string);
@@ -747,7 +799,63 @@ export async function searchStockForRecall(productQuery: string, lot: string): P
   }
   if (lotTrim) query = query.ilike('lot', `%${lotTrim}%`);
   const { data } = await query.order('expiry_date');
-  return ((data ?? []) as unknown as ItemRow[]).map(toItem);
+  return ((data ?? []) as unknown as (ItemRow & NonNullable<SupplyRow>)[]).map((r) => ({ ...toItem(r), supply: toSupply(r) }));
+}
+
+export interface RecallReceipt {
+  lineId: string;
+  supply: SupplySource;
+  productName: string;
+  lot: string | null;
+  expiryDate: string | null;
+  quantity: number;
+}
+
+/** The receipts (deliveries) that brought in a recalled product/lot — who supplied it, when, how much. */
+export async function searchRecallReceipts(productQuery: string, lot: string): Promise<RecallReceipt[]> {
+  const clean = (v: string) => v.trim().replace(/[,()*%\\]/g, ' ').trim();
+  const code = clean(productQuery);
+  const lotTrim = clean(lot);
+  let query = supabase
+    .from('stock_document_lines')
+    .select(
+      'id, lot, expiry_date, quantity, material_products(name), stock_documents!inner(number, doc_date, status, kind, supplier_doc_number, delivery_note_number, suppliers(name))'
+    )
+    .eq('stock_documents.status', 'posted')
+    .eq('stock_documents.kind', 'receipt')
+    .limit(200);
+  if (code) {
+    const { data: articles } = await supabase
+      .from('material_products')
+      .select('id')
+      .or(`name.ilike.*${code}*,product_code.ilike.*${code}*,sku.ilike.*${code}*,ean.ilike.*${code}*`)
+      .limit(200);
+    const ids = (articles ?? []).map((r) => r.id as string);
+    if (!ids.length) return [];
+    query = query.in('article_id', ids);
+  }
+  if (lotTrim) query = query.ilike('lot', `%${lotTrim}%`);
+  const { data, error } = await query;
+  if (error) return [];
+  type Row = {
+    id: string;
+    lot: string | null;
+    expiry_date: string | null;
+    quantity: number;
+    material_products: { name: string } | null;
+    stock_documents: NonNullable<NonNullable<SupplyRow>['stock_document_lines']>['stock_documents'];
+  };
+  return ((data ?? []) as unknown as Row[])
+    .map((r) => ({
+      lineId: r.id,
+      supply: toSupply({ stock_document_lines: { stock_documents: r.stock_documents } })!,
+      productName: r.material_products?.name ?? '',
+      lot: r.lot,
+      expiryDate: r.expiry_date,
+      quantity: Number(r.quantity),
+    }))
+    .filter((r) => r.supply)
+    .sort((a, b) => b.supply.receiptDate.localeCompare(a.supply.receiptDate));
 }
 
 // ---------------------------------------------------------------- Invoice
