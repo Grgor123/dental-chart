@@ -3671,7 +3671,7 @@ https://claude.ai/artifact/5BWGb91jXFjvibVteAocjb
 - **Tenant isolation**: section 4y (suppliers, warehouses, documents, lines,
   movements, balances, numbering; no warehouse/article/receipt with another
   practice's issuer; no posting/cancelling another practice's document) —
-  added, not yet run.
+  passed 2026-11-26 (127/127).
 - **Next phases** (plan page): 2. zavod sales — an article on an invoice
   issues stock (average value), quick Prodaja without a patient; 3. write-off
   / return documents for quantity articles, room transfers if needed;
