@@ -3715,7 +3715,7 @@ Dokumenti; stock may go below zero (warn, never block a sale); per-issuer
   draft needs no payer then. Seen live: with the switch off a zavod invoice
   from "+ Nov račun" still asks for a payer (as designed).
 - **Tenant isolation**: section 4z (another practice's article on own invoice,
-  changing another practice's issuer) — added, not yet run.
+  changing another practice's issuer) — passed 2026-11-26 (129/129).
 
 ### Chart printout (A4)
 
