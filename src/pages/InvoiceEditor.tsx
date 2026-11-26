@@ -5,7 +5,16 @@ import { usePracticeContext } from '../contexts/PracticeContext';
 import { usePriceList, type Service } from '../hooks/usePriceList';
 import { invoiceSettingsComplete, settingsToIssuer, useInvoiceSettings, type InvoiceSettings } from '../hooks/useInvoiceSettings';
 import { issuerLabel, useIssuers } from '../hooks/useIssuers';
-import { INVOICE_STATE_META, invoiceState, newLineKey, useInvoice, type DraftFields, type InvoiceLineDraft } from '../hooks/useInvoices';
+import {
+  ANONYMOUS_BUYER_NAME,
+  INVOICE_STATE_META,
+  invoiceState,
+  newLineKey,
+  useInvoice,
+  type DraftFields,
+  type InvoiceLineDraft,
+} from '../hooks/useInvoices';
+import { useSaleArticles } from '../hooks/useWarehouse';
 import { printHtml } from '../lib/printInvoice';
 import { loadPagedScript } from '../lib/pagedScript';
 import { InvoicePreview, type RenderPreview } from '../components/invoices/InvoicePreview';
@@ -21,7 +30,7 @@ import { renderAftercarePrintHtml } from '../lib/aftercarePrint';
 import { logPatientAccess } from '../hooks/useAuditLog';
 import type { AftercareSendResult } from '../hooks/useInvoices';
 import { ChartBillingDialog, type ChartBillingPick } from '../components/invoices/ChartBillingDialog';
-import { ServicePicker } from '../components/invoices/ServicePicker';
+import { ServicePicker, type PickerArticle } from '../components/invoices/ServicePicker';
 import { PlanItemsDialog } from '../components/invoices/PlanItemsDialog';
 import type { AcceptedPlanItem } from '../hooks/useTreatmentPlans';
 import { effectiveChartLink, workItemKey } from '../lib/chartBilling';
@@ -76,6 +85,8 @@ interface InvoiceEditorProps {
   onNavigateProfileSettings: () => void;
   onNavigateSettings: () => void;
   onNavigateInvoices: () => void;
+  /** Opened with "+ Prodaja" (migration 070): a quick sale of articles. */
+  sale?: boolean;
 }
 
 const PAYMENT_METHODS: PaymentMethod[] = ['cash', 'card', 'transfer'];
@@ -150,6 +161,15 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     return () => window.removeEventListener('focus', onFocus);
   }, [reloadLegacySettings, reloadIssuers]);
   const { services: allServices, links, setServiceLink } = usePriceList();
+  // Articles for sale (Skladišče, migration 070): picked like price-list items;
+  // issuing takes them out of the issuer's stock.
+  const saleArticles = useSaleArticles();
+  const { reload: reloadSaleArticles } = saleArticles;
+  useEffect(() => {
+    window.addEventListener('focus', reloadSaleArticles);
+    return () => window.removeEventListener('focus', reloadSaleArticles);
+  }, [reloadSaleArticles]);
+  const articleById = useMemo(() => new Map(saleArticles.articles.map((a) => [a.id, a])), [saleArticles.articles]);
   // "Dodaj iz karte" (migration 033): chart work → performed services → lines.
   const zzzsSetting = useZzzsSetting();
   const [chartOpen, setChartOpen] = useState(false);
@@ -311,7 +331,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     if (!isDraft || invoice?.kind !== 'invoice') return [];
     const groups = new Map<string, InvoiceLineDraft[]>();
     for (const line of lines) {
-      const id = allServices.find((s) => s.id === line.serviceId)?.issuerId ?? issuerId;
+      const id = (line.articleId ? articleById.get(line.articleId)?.issuerId : allServices.find((s) => s.id === line.serviceId)?.issuerId) ?? issuerId;
       if (!id) continue;
       groups.set(id, [...(groups.get(id) ?? []), line]);
     }
@@ -319,7 +339,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     return [...groups.entries()]
       .map(([id, groupLines]) => ({ issuerId: id, lines: groupLines }))
       .sort((a, b) => (a.issuerId === issuerId ? -1 : b.issuerId === issuerId ? 1 : 0));
-  }, [isDraft, invoice?.kind, lines, allServices, issuerId]);
+  }, [isDraft, invoice?.kind, lines, allServices, articleById, issuerId]);
   const splitBill = billGroups.length > 1;
 
   // A draft whose payment method this issuer doesn't accept (e.g. after the
@@ -349,6 +369,16 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       }
     );
 
+  /** The buyer an issuer's invoice will show: "Končni kupec" for an issuer that
+      issues without names (migration 070), unless a company with a tax number. */
+  const buyerFor = useCallback(
+    (forIssuerId: string | null, payer: InvoiceBuyer): InvoiceBuyer => {
+      const anonymous = issuersHook.issuers.find((i) => i.id === forIssuerId)?.anonymousBuyer;
+      return anonymous && !payer.taxNumber.trim() ? { ...EMPTY_PAYER, name: ANONYMOUS_BUYER_NAME } : payer;
+    },
+    [issuersHook.issuers],
+  );
+
   const doc: InvoiceDocument | null = useMemo(() => {
     if (!invoice) return null;
     return {
@@ -375,14 +405,14 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
         email: liveIssuer.email,
         website: liveIssuer.website,
       },
-      buyer: isDraft ? fields.payer : invoice.buyer,
+      buyer: isDraft && invoice.kind === 'invoice' ? buyerFor(issuerId, fields.payer) : isDraft ? fields.payer : invoice.buyer,
       // A split draft previews its own issuer's invoice; the others are listed beside the totals.
       lines: isDraft ? (splitBill ? (billGroups[0]?.lines ?? []) : lines) : invoice.lines,
       note: (isDraft ? fields.note : invoice.note) || null,
       fiscal: invoice.furs?.zoi ? { zoi: invoice.furs.zoi, eor: invoice.furs.eor } : null,
       materials: isDraft ? tickedMaterials : invoice.materials,
     };
-  }, [invoice, isDraft, fields, lines, settings, liveIssuer, tickedMaterials]);
+  }, [invoice, isDraft, fields, lines, settings, liveIssuer, tickedMaterials, buyerFor, issuerId, splitBill, billGroups]);
 
   // The bill's other invoices (migration 067) as documents: on a split draft
   // the other issuers' future invoices, on an issued one its siblings. Shown,
@@ -420,7 +450,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
           paidAt: null,
           cancelled: false,
           issuer: present(null, g.issuerId),
-          buyer: fields.payer,
+          buyer: buyerFor(g.issuerId, fields.payer),
           lines: g.lines,
           note: fields.note || null,
           fiscal: null,
@@ -542,11 +572,13 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     // What's ticked on screen is what the issued invoice keeps (and emails).
     const topicIds = invoice?.patientId ? tickedTopicIds : [];
     setAftercareNotice(null);
+    // An issuer without buyer names needs no payer typed in (migration 070).
+    const payer = issuer?.anonymousBuyer && !fields.payer.name.trim() ? { ...fields.payer, name: ANONYMOUS_BUYER_NAME } : fields.payer;
     const ok = await run(async () => {
-      if (dirty || fields.aftercareTopicIds === null || fields.materials === null) {
+      if (dirty || payer !== fields.payer || fields.aftercareTopicIds === null || fields.materials === null) {
         // The materials on screen are frozen onto the issued invoice.
         const materials = invoice?.kind === 'invoice' && tickedMaterials.length ? tickedMaterials : fields.materials;
-        const saved = await saveDraft({ ...fields, aftercareTopicIds: topicIds, materials }, lines);
+        const saved = await saveDraft({ ...fields, payer, aftercareTopicIds: topicIds, materials }, lines);
         if (saved.error) return saved;
       }
       // One invoice per issuer when the draft holds several issuers' items.
@@ -563,6 +595,8 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
         for (const id of ids) await fiscalizeInvoice(id);
         await reload();
       }
+      // Articles left the stock: fresh numbers for the next sale.
+      if (lines.some((l) => l.articleId)) reloadSaleArticles();
       // The aftercare email. Its outcome is shown, never undoes the issue.
       if (topicIds.length > 0) setAftercareNotice(describeAftercareResult(await sendAftercare(true)));
       return {};
@@ -590,9 +624,72 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
     return allServices.filter((s) => !!s.issuerId && s.issuerId !== issuer?.id && activeIds.has(s.issuerId));
   }, [allServices, issuer, issuersHook.active]);
 
-  /** Which issuer a draft line goes to: its price-list item's issuer, else the draft's own. */
+  /** Which issuer a draft line goes to: its price-list item's or article's issuer, else the draft's own. */
   function lineIssuerId(line: InvoiceLineDraft): string | null {
+    if (line.articleId) return articleById.get(line.articleId)?.issuerId ?? issuerId;
     return allServices.find((s) => s.id === line.serviceId)?.issuerId ?? issuerId;
+  }
+
+  // Articles for sale in the picker; another issuer's become a separate invoice.
+  const pickerArticles = useMemo<PickerArticle[]>(() => {
+    const activeIds = new Set(issuersHook.active.map((i) => i.id));
+    return saleArticles.articles
+      .filter((a) => activeIds.has(a.issuerId))
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        code: a.sku,
+        ean: a.ean,
+        priceEur: a.salePrice,
+        unit: a.unit,
+        onHand: a.onHand,
+        issuerNote:
+          issuersHook.active.length > 1 && a.issuerId !== issuerId
+            ? `${issuerLabel(issuersHook.issuers.find((i) => i.id === a.issuerId))} — ločen račun`
+            : null,
+      }));
+  }, [saleArticles.articles, issuersHook.active, issuersHook.issuers, issuerId]);
+
+  /** An article line; the same article again (e.g. scanned twice) adds one to its quantity. */
+  function addArticle(picked: PickerArticle) {
+    const article = articleById.get(picked.id);
+    if (!article) return;
+    setLines((prev) => {
+      const existing = prev.find((l) => l.articleId === article.id);
+      if (existing) return prev.map((l) => (l === existing ? { ...l, quantity: l.quantity + 1 } : l));
+      return [
+        ...prev,
+        {
+          key: newLineKey(),
+          serviceId: null,
+          articleId: article.id,
+          code: article.sku,
+          name: article.name,
+          unit: article.unit,
+          vatRate: article.vatRate,
+          toothFdi: null,
+          quantity: 1,
+          unitPriceEur: article.salePrice ?? 0,
+          discountPercent: 0,
+        },
+      ];
+    });
+  }
+
+  /** "na zalogi 3" — or a warning when this draft sells more than is in stock. */
+  function stockNote(line: InvoiceLineDraft): { text: string; warn: boolean } | null {
+    if (!line.articleId) return null;
+    const article = articleById.get(line.articleId);
+    if (!article) return null;
+    const onDraft = lines.filter((l) => l.articleId === line.articleId).reduce((n, l) => n + l.quantity, 0);
+    const qty = String(article.onHand).replace('.', ',');
+    if (onDraft > article.onHand) {
+      return {
+        warn: true,
+        text: `Na zalogi ${qty} ${article.unit} — po izdaji bo zaloga pod ničlo (prevzem tega blaga morda še ni vnesen). Račun lahko vseeno izdate.`,
+      };
+    }
+    return { warn: false, text: `na zalogi ${qty} ${article.unit}` };
   }
 
   /** A split bill's payment method for another issuer: as chosen, else the draft's when accepted, else its default. */
@@ -631,7 +728,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
   /** Checks the draft, then asks for confirmation (issue, or issue + print). */
   function startIssue(andPrint: boolean) {
     // Never a silently disabled button — say what's missing.
-    if (!fields.payer.name.trim()) {
+    if (!fields.payer.name.trim() && !issuer?.anonymousBuyer) {
       setActionError('Vpišite plačnika (vsaj ime oz. naziv).');
       return;
     }
@@ -848,7 +945,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
           {/* Same height as the "Predogled (A4)" row, so both columns' boxes start level. */}
           <div className="flex min-h-[36px] flex-wrap items-center gap-3">
             <h1 className="text-2xl font-semibold leading-9 text-[var(--ink,#1c2624)]">
-              {isDraft ? `Nov ${kindLabel.toLowerCase()} (osnutek)` : `${kindLabel} ${invoice.number}`}
+              {isDraft ? (props.sale ? 'Prodaja (osnutek)' : `Nov ${kindLabel.toLowerCase()} (osnutek)`) : `${kindLabel} ${invoice.number}`}
             </h1>
             <span className={`rounded-full px-3 py-1 text-xs font-semibold ${INVOICE_STATE_META[state].className}`}>
               {INVOICE_STATE_META[state].label}
@@ -942,6 +1039,12 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                     </button>
                   )}
                 </legend>
+                {issuer?.anonymousBuyer && invoice.kind === 'invoice' && (
+                  <p className="text-xs text-[var(--ink-soft,#45524f)]">
+                    Izdajatelj »{issuerLabel(issuer)}« izdaja račune brez imena kupca — na računu bo »{ANONYMOUS_BUYER_NAME}«, račun pa ne
+                    bo povezan s kartoteko pacienta. Podjetje z davčno številko ostane navedeno.
+                  </p>
+                )}
                 <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-2">
                   <input
                     value={fields.payer.name}
@@ -1123,8 +1226,18 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                         {line.serviceId && perioServiceIds.has(line.serviceId) && (
                           <span className="block text-xs text-[#6b4a00]">Cena je odvisna od obsega zdravljenja — preverite jo.</span>
                         )}
+                        {(() => {
+                          const note = stockNote(line);
+                          return note ? (
+                            <span className={`block text-xs ${note.warn ? 'text-[#8a5a00]' : 'text-[var(--muted,#6f7c79)]'}`}>{note.text}</span>
+                          ) : null;
+                        })()}
+                        {line.articleId && line.unitPriceEur === 0 && (
+                          <span className="block text-xs text-[#8a5a00]">Artikel nima prodajne cene — vpišite jo.</span>
+                        )}
                       </td>
                       <td className="p-0.5">
+                        {!line.articleId && (
                         <input
                           value={line.toothFdi ?? ''}
                           onChange={(e) => updateLine(line.key, { toothFdi: e.target.value.replace(/\D/g, '').slice(0, 2) || null })}
@@ -1132,6 +1245,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                           placeholder="—"
                           className={CELL_INPUT + ' text-center placeholder:text-[var(--muted,#6f7c79)]'}
                         />
+                        )}
                       </td>
                       <td className="p-0.5">
                         <input
@@ -1198,6 +1312,8 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                           <ServicePicker
                             services={services}
                             onPick={addService}
+                            autoFocus={props.sale}
+                            articles={invoice.kind === 'invoice' && pickerArticles.length ? { items: pickerArticles, onPick: addArticle } : undefined}
                             other={
                               multiIssuer && invoice.kind === 'invoice'
                                 ? {
@@ -1255,7 +1371,10 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                   const own = g.issuerId === issuerId;
                   return (
                     <div key={g.issuerId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="min-w-[180px] font-medium">{issuerLabel(groupIssuer)}</span>
+                      <span className="min-w-[180px] font-medium">
+                        {issuerLabel(groupIssuer)}
+                        {groupIssuer?.anonymousBuyer && <span className="block text-xs font-normal text-[var(--muted,#6f7c79)]">brez imena kupca</span>}
+                      </span>
                       <span>{formatEur(invoiceTotal(g.lines))}</span>
                       {own ? (
                         <span className="text-[var(--ink-soft,#45524f)]">{PAYMENT_METHOD_LABELS[fields.paymentMethod]} (zgoraj)</span>

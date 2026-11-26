@@ -937,7 +937,7 @@ export function useStockReport(issuerId: string | null, warehouseId: string | nu
   return { rows, loading, error, reload };
 }
 
-export type MovementKind = 'receipt' | 'opening' | 'consumption' | 'writeoff' | 'back_to_stock' | 'cancel';
+export type MovementKind = 'receipt' | 'opening' | 'consumption' | 'writeoff' | 'back_to_stock' | 'cancel' | 'sale' | 'sale_return';
 
 export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
   receipt: 'Prevzem',
@@ -946,6 +946,8 @@ export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
   writeoff: 'Odpis (zavržen)',
   back_to_stock: 'Vrnjen na zalogo',
   cancel: 'Storno',
+  sale: 'Prodaja (račun)',
+  sale_return: 'Storno prodaje (dobropis)',
 };
 
 export interface Movement {
@@ -958,6 +960,9 @@ export interface Movement {
   valueAfter: number;
   documentId: string | null;
   documentNumber: string | null;
+  /** A sale or its credit note (migration 070). */
+  invoiceId: string | null;
+  invoiceNumber: string | null;
   supplierName: string | null;
   lot: string | null;
   roomId: string | null;
@@ -971,7 +976,7 @@ export async function loadArticleLedger(articleId: string, warehouseId: string |
   let query = supabase
     .from('stock_movements')
     .select(
-      'id, warehouse_id, kind, quantity, value, quantity_after, value_after, document_id, room_id, occurred_on, created_at, created_by_name, stock_documents(number, suppliers(name)), material_items(lot), stock_document_lines(lot)',
+      'id, warehouse_id, kind, quantity, value, quantity_after, value_after, document_id, room_id, occurred_on, created_at, created_by_name, stock_documents(number, suppliers(name)), material_items(lot), stock_document_lines(lot), invoice_lines(invoice_id, invoices(number))',
     )
     .eq('article_id', articleId)
     .order('created_at')
@@ -995,6 +1000,8 @@ export async function loadArticleLedger(articleId: string, warehouseId: string |
         valueAfter: Number(r.value_after),
         documentId: (r.document_id as string | null) ?? null,
         documentNumber: doc?.number ?? null,
+        invoiceId: (r.invoice_lines as { invoice_id: string } | null)?.invoice_id ?? null,
+        invoiceNumber: (r.invoice_lines as { invoices: { number: string | null } | null } | null)?.invoices?.number ?? null,
         supplierName: doc?.suppliers?.name ?? null,
         lot: (r.material_items as { lot: string | null } | null)?.lot ?? (r.stock_document_lines as { lot: string | null } | null)?.lot ?? null,
         roomId: (r.room_id as string | null) ?? null,
@@ -1045,4 +1052,74 @@ export async function loadArticleLots(articleId: string, warehouseId: string | n
     groups.set(key, g);
   }
   return [...groups.values()];
+}
+
+// ---------------------------------------------------------------- Sales (migration 070)
+
+/** An article that can go on an invoice: for sale, active, kept by quantity. */
+export interface SaleArticle {
+  id: string;
+  issuerId: string;
+  name: string;
+  sku: string | null;
+  ean: string | null;
+  unit: string;
+  /** Final price per unit, VAT included (like the price list); null = not set. */
+  salePrice: number | null;
+  vatRate: number;
+  /** On hand in all of the issuer's warehouses (may be below zero). */
+  onHand: number;
+}
+
+/**
+ * The articles for sale with their stock — offered in the invoice's item
+ * search (and scanned by EAN). Reloaded with `reload` (e.g. on focus).
+ */
+export function useSaleArticles(enabled = true) {
+  const [articles, setArticles] = useState<SaleArticle[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    void Promise.all([
+      supabase
+        .from('material_products')
+        .select('id, issuer_id, name, sku, ean, unit, sale_price, vat_rate')
+        .eq('for_sale', true)
+        .is('archived_at', null)
+        .is('product_code', null)
+        .not('issuer_id', 'is', null)
+        .order('name'),
+      supabase.from('stock_balances').select('article_id, quantity'),
+    ]).then(([arts, bals]) => {
+      if (cancelled) return;
+      const onHand = new Map<string, number>();
+      for (const b of (bals.data ?? []) as Row[]) {
+        const id = b.article_id as string;
+        onHand.set(id, (onHand.get(id) ?? 0) + Number(b.quantity));
+      }
+      setArticles(
+        ((arts.data ?? []) as Row[]).map((r) => ({
+          id: r.id as string,
+          issuerId: r.issuer_id as string,
+          name: r.name as string,
+          sku: (r.sku as string | null) ?? null,
+          ean: (r.ean as string | null) ?? null,
+          unit: (r.unit as string | null) ?? 'kos',
+          salePrice: num(r.sale_price),
+          vatRate: Number(r.vat_rate ?? 0),
+          onHand: onHand.get(r.id as string) ?? 0,
+        })),
+      );
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, version]);
+
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  return { articles, loading, reload };
 }

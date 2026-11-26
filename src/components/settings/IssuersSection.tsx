@@ -22,6 +22,9 @@ import { ConfirmDialog } from '../ui/ConfirmDialog';
 
 const PILL = 'rounded-full px-3.5 py-1.5 text-sm font-medium';
 
+/** Payment methods + the "no buyer name" switch, saved with the issuer's details. */
+type IssuerPayment = { methods: PaymentMethod[]; defaultMethod: PaymentMethod; anonymousBuyer: boolean };
+
 export function IssuersSection() {
   const { role } = usePracticeContext();
   const isOwner = role === 'owner';
@@ -60,7 +63,7 @@ export function IssuersSection() {
   async function addIssuer(
     shortName: string,
     details: InvoiceSettings,
-    payment: { methods: PaymentMethod[]; defaultMethod: PaymentMethod },
+    payment: IssuerPayment,
   ): Promise<string | undefined> {
     const result = await hook.create(shortName, details, payment);
     if (result.error) return result.error;
@@ -136,8 +139,10 @@ export function IssuersSection() {
             const results = [
               shortName.trim() !== selected.shortName.trim() ? await hook.setShortName(selected.id, shortName) : {},
               await hook.saveDetails(selected.id, details),
-              payment.methods.join() !== selected.paymentMethods.join() || payment.defaultMethod !== selected.defaultPaymentMethod
-                ? await hook.setPaymentMethods(selected.id, payment.methods, payment.defaultMethod)
+              payment.methods.join() !== selected.paymentMethods.join() ||
+              payment.defaultMethod !== selected.defaultPaymentMethod ||
+              payment.anonymousBuyer !== selected.anonymousBuyer
+                ? await hook.setPaymentMethods(selected.id, payment.methods, payment.defaultMethod, payment.anonymousBuyer)
                 : {},
             ];
             return results.find((r) => r.error)?.error;
@@ -250,9 +255,14 @@ function PaymentMethodsEditor({
   readOnly,
   onSave,
   quiet = false,
+  anonymousBuyer,
+  onAnonymousBuyerChange,
 }: {
   issuer: Pick<Issuer, 'id' | 'paymentMethods' | 'defaultPaymentMethod'>;
   readOnly: boolean;
+  /** "Računi brez imena kupca" (migration 070) — shown under the methods. */
+  anonymousBuyer?: boolean;
+  onAnonymousBuyerChange?: (on: boolean) => void;
   /** A new issuer not saved yet: no "Shranjeno". */
   quiet?: boolean;
   onSave: (methods: PaymentMethod[], def: PaymentMethod) => Promise<{ error?: string }>;
@@ -312,6 +322,24 @@ function PaymentMethodsEditor({
           {status.text}
         </p>
       )}
+      {onAnonymousBuyerChange && (
+        <label className="mt-2 flex max-w-[760px] items-start gap-2 text-sm text-[var(--ink,#1c2624)]">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            disabled={readOnly}
+            checked={!!anonymousBuyer}
+            onChange={(e) => onAnonymousBuyerChange(e.target.checked)}
+          />
+          <span>
+            Računi brez imena kupca
+            <span className="block text-xs text-[var(--muted,#6f7c79)]">
+              Izdani računi tega izdajatelja kot kupca navedejo »Končni kupec« in niso povezani s kartoteko pacienta (npr. zavod, ki
+              prodaja izdelke za ustno nego). Kupec z davčno številko (podjetje) ostane naveden.
+            </span>
+          </span>
+        </label>
+      )}
     </section>
   );
 }
@@ -331,16 +359,17 @@ function NewIssuerForm({
   onCreate: (
     shortName: string,
     details: InvoiceSettings,
-    payment: { methods: PaymentMethod[]; defaultMethod: PaymentMethod },
+    payment: IssuerPayment,
   ) => Promise<string | undefined>;
   onCancel: () => void;
 }) {
   const [initial] = useState<InvoiceSettings>(() => ({ ...DEFAULT_INVOICE_SETTINGS, vatPayer: false }));
   const [shortName, setShortName] = useState('');
   const [details, setDetails] = useState<InvoiceSettings>(initial);
-  const [payment, setPayment] = useState<{ methods: PaymentMethod[]; defaultMethod: PaymentMethod }>({
+  const [payment, setPayment] = useState<IssuerPayment>({
     methods: [...PAYMENT_METHODS],
     defaultMethod: 'cash',
+    anonymousBuyer: false,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -391,9 +420,11 @@ function NewIssuerForm({
             readOnly={false}
             quiet
             onSave={async (methods, defaultMethod) => {
-              setPayment({ methods, defaultMethod });
+              setPayment({ ...payment, methods, defaultMethod });
               return {};
             }}
+            anonymousBuyer={payment.anonymousBuyer}
+            onAnonymousBuyerChange={(on) => setPayment({ ...payment, anonymousBuyer: on })}
           />
         }
         furs={
@@ -522,7 +553,7 @@ function EditIssuerForm({
   onSave: (
     shortName: string,
     details: InvoiceSettings,
-    payment: { methods: PaymentMethod[]; defaultMethod: PaymentMethod },
+    payment: IssuerPayment,
   ) => Promise<string | undefined>;
   onSetDefault: () => void;
   onArchive: () => void;
@@ -532,7 +563,11 @@ function EditIssuerForm({
   const [formKey, setFormKey] = useState(0);
   const [shortName, setShortName] = useState(issuer.shortName);
   const [details, setDetails] = useState<InvoiceSettings>(issuer.details);
-  const [payment, setPayment] = useState({ methods: issuer.paymentMethods, defaultMethod: issuer.defaultPaymentMethod });
+  const [payment, setPayment] = useState<IssuerPayment>({
+    methods: issuer.paymentMethods,
+    defaultMethod: issuer.defaultPaymentMethod,
+    anonymousBuyer: issuer.anonymousBuyer,
+  });
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ kind: 'saved' | 'error'; text: string } | null>(null);
 
@@ -540,7 +575,8 @@ function EditIssuerForm({
     shortName.trim() !== issuer.shortName.trim() ||
     !sameIssuerDetails(details, issuer.details) ||
     payment.methods.join() !== issuer.paymentMethods.join() ||
-    payment.defaultMethod !== issuer.defaultPaymentMethod;
+    payment.defaultMethod !== issuer.defaultPaymentMethod ||
+    payment.anonymousBuyer !== issuer.anonymousBuyer;
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
   // Closing or reloading the tab with unsaved changes asks first.
@@ -565,7 +601,7 @@ function EditIssuerForm({
   function discard() {
     setShortName(issuer.shortName);
     setDetails(issuer.details);
-    setPayment({ methods: issuer.paymentMethods, defaultMethod: issuer.defaultPaymentMethod });
+    setPayment({ methods: issuer.paymentMethods, defaultMethod: issuer.defaultPaymentMethod, anonymousBuyer: issuer.anonymousBuyer });
     setFormKey((k) => k + 1);
     setStatus(null);
   }
@@ -596,9 +632,11 @@ function EditIssuerForm({
             readOnly={!isOwner}
             quiet
             onSave={async (methods, defaultMethod) => {
-              setPayment({ methods, defaultMethod });
+              setPayment({ ...payment, methods, defaultMethod });
               return {};
             }}
+            anonymousBuyer={payment.anonymousBuyer}
+            onAnonymousBuyerChange={(on) => setPayment({ ...payment, anonymousBuyer: on })}
           />
         }
         furs={

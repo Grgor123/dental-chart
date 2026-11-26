@@ -792,6 +792,35 @@ async function main() {
     }
   }
 
+  // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
+  // article on its own invoice (that would move account 1's stock on issue),
+  // and can't switch account 1's issuer to "no buyer name".
+  if (account1PracticeId) {
+    const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    const { data: account1Article } = await client1.from('material_products').select('id').limit(1).maybeSingle();
+    const { data: ownDraft } = await client2
+      .from('invoices')
+      .insert({ practice_id: account2Practice?.practice_id, buyer: { name: 'Verify' } })
+      .select('id')
+      .single();
+    if (ownDraft && account1Article) {
+      const { error: saleSpoof } = await client2
+        .from('invoice_lines')
+        .insert({ invoice_id: ownDraft.id, article_id: account1Article.id, name: 'Spoof', quantity: 1, unit_price_eur: 1 });
+      check("account 2 cannot put account 1's article on its invoice", !!saleSpoof, saleSpoof ? saleSpoof.message : 'insert unexpectedly succeeded');
+    }
+    if (ownDraft) await client2.from('invoices').delete().eq('id', ownDraft.id);
+    const { data: account1Issuer } = await client1.from('issuers').select('id, anonymous_buyer').limit(1).maybeSingle();
+    if (account1Issuer) {
+      const { data: changed } = await client2
+        .from('issuers')
+        .update({ anonymous_buyer: !account1Issuer.anonymous_buyer })
+        .eq('id', account1Issuer.id)
+        .select('id');
+      check("account 2 cannot change account 1's issuer (no buyer name)", !changed || changed.length === 0, `${changed?.length ?? 0} row(s) changed`);
+    }
+  }
+
   // 5. Account 2 can create its own patient, and account 1 still can't see it.
   // patients.practice_id has no auto-stamp trigger (it's the root table, no
   // parent row to derive it from) — the real app sets it explicitly via

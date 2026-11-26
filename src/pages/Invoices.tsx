@@ -7,6 +7,8 @@ import { PAYMENT_METHOD_LABELS, formatDate, formatDateTime, formatEur } from '..
 import { useUnbilledWork } from '../hooks/useChartBilling';
 import { chartLinkLabel } from '../lib/chartBilling';
 import { issuerLabel, useIssuers } from '../hooks/useIssuers';
+import { useSaleArticles } from '../hooks/useWarehouse';
+import { SaleButton } from '../components/invoices/SaleButton';
 
 // "Računi" — every invoice of the practice (supabase/migrations/
 // 023_add_invoicing.sql): filter by date and state, search by patient or
@@ -20,7 +22,7 @@ import { issuerLabel, useIssuers } from '../hooks/useIssuers';
 // invoice's "Dodaj iz karte").
 
 interface InvoicesProps {
-  onOpenInvoice: (invoiceId: string) => void;
+  onOpenInvoice: (invoiceId: string, options?: { sale?: boolean }) => void;
   onBack: () => void;
   onSignOut: () => void;
   onNavigateCalendar: () => void;
@@ -66,6 +68,12 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
   const [newIssuerId, setNewIssuerId] = useState<string | null>(null);
   const [issuerFilter, setIssuerFilter] = useState<string>('all');
   const issuerNameById = useMemo(() => new Map(issuersHook.issuers.map((i) => [i.id, issuerLabel(i)])), [issuersHook.issuers]);
+  // "+ Prodaja" (migration 070): the issuers that have articles for sale.
+  const saleArticles = useSaleArticles();
+  const sellingIssuers = useMemo(
+    () => issuersHook.active.filter((i) => saleArticles.articles.some((a) => a.issuerId === i.id)),
+    [issuersHook.active, saleArticles.articles],
+  );
 
   const patientMatches = useMemo(() => {
     const q = patientQuery.trim().toLowerCase();
@@ -157,6 +165,8 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
       <div className="mx-auto flex max-w-[1300px] flex-col gap-5 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <h1 className="text-2xl font-semibold text-[var(--ink,#1c2624)]">Računi</h1>
+          <div className="flex items-start gap-2">
+          {!saleArticles.loading && <SaleButton issuers={sellingIssuers} onOpen={(id) => onOpenInvoice(id, { sale: true })} />}
           <div className="relative">
             <button
               type="button"
@@ -224,6 +234,7 @@ export function Invoices({ onOpenInvoice, onBack, onSignOut, onNavigateCalendar,
                 {newError && <span className="text-xs text-[var(--danger,#b3261e)]">{newError}</span>}
               </div>
             )}
+          </div>
           </div>
         </div>
 

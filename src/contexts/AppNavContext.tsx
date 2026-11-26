@@ -7,6 +7,8 @@ import { createContext, useContext } from 'react';
 // goes through `confirmLeave` asks first.
 export interface AppNav {
   goWarehouse?: () => void;
+  /** Opens an invoice; `sale` = a quick sale started with "+ Prodaja" (migration 070). */
+  openInvoice?: (invoiceId: string, options?: { sale?: boolean }) => void;
   /** Registers (or clears, with null) "are there unsaved changes?". */
   setLeaveGuard?: (guard: (() => boolean) | null) => void;
   /** Runs `action` at once, or after the user confirms leaving unsaved changes. */

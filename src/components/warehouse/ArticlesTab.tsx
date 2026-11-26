@@ -339,6 +339,12 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                       checked={a.forSale}
                       onChange={(e) => void save(a.id, { forSale: e.target.checked })}
                     />
+                    {/* Packaged (UDI) articles aren't sold on invoices yet (migration 070). */}
+                    {a.forSale && a.productCode && (
+                      <span className="block text-[10px] leading-tight text-[#8a5a00]" title="Artikel z UDI kodo se vodi po paketih in se še ne prodaja na računu.">
+                        ne na računu
+                      </span>
+                    )}
                   </td>
                   <td className="py-0.5 pr-2 text-center">
                     <input

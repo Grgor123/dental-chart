@@ -128,6 +128,9 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
             <tbody>
               {rows.map((r) => {
                 const low = r.article.minStock != null && r.quantity < r.article.minStock;
+                // A sale never waits for the stock bookkeeping (migration 070) —
+                // below zero until a receipt or inventura catches up.
+                const negative = r.quantity < 0;
                 return (
                   <tr key={r.articleId} className="border-b border-[var(--line,#ccd6d4)] align-top">
                     <td className="py-1.5 pr-3 font-semibold">{r.article.sku ?? ''}</td>
@@ -139,9 +142,19 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
                     <td className="py-1.5 pr-3 text-[var(--ink-soft,#45524f)]">{r.article.location ?? '—'}</td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{formatQty(r.qtyIn)}</td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{formatQty(r.qtyOut)}</td>
-                    <td className={`py-1.5 pr-3 text-right font-semibold tabular-nums ${low ? 'text-[var(--danger,#b3261e)]' : ''}`}>
-                      {formatQty(r.quantity)}
-                      {low && <span className="block text-[10px] font-normal">min. {formatQty(r.article.minStock)}</span>}
+                    <td className={`py-1.5 pr-3 text-right font-semibold tabular-nums ${low || negative ? 'text-[var(--danger,#b3261e)]' : ''}`}>
+                      {/* The note sits beside the number on two short lines, so the row keeps its height. */}
+                      <span className="inline-flex items-center justify-end gap-2">
+                        {negative && (
+                          <span className="text-right text-[10px] font-normal leading-[11px]">
+                            prodano več,
+                            <br />
+                            kot je prevzeto
+                          </span>
+                        )}
+                        {low && !negative && <span className="text-[10px] font-normal leading-[11px]">min. {formatQty(r.article.minStock)}</span>}
+                        {formatQty(r.quantity)}
+                      </span>
                     </td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{r.quantity > 0 ? formatNumber(r.value / r.quantity) : '—'}</td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{formatNumber(r.value)}</td>
@@ -167,7 +180,8 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
         </div>
       )}
       <p className="text-xs text-[var(--muted,#6f7c79)]">
-        Vrednost je po povprečni nabavni ceni.{' '}
+        Vrednost je po povprečni nabavni ceni. Prodaja na računu zmanjša zalogo ob izdaji (storno jo vrne); zaloga pod ničlo
+        pomeni, da prevzem tega blaga še ni vnesen.{' '}
         {issuer.details.vatPayer ? '' : 'Izdajatelj ni zavezanec za DDV, zato je DDV dobavitelja del nabavne vrednosti.'}
       </p>
 
@@ -201,6 +215,7 @@ function LedgerDialog({ article, warehouseId, onClose }: { article: Article; war
 
   function describe(m: Movement): string {
     if (m.kind === 'receipt' || m.kind === 'cancel') return m.supplierName ?? '';
+    if (m.kind === 'sale' || m.kind === 'sale_return') return 'kupec (račun)';
     if (m.kind === 'consumption' && m.roomId) return rooms.find((r) => r.id === m.roomId)?.name ?? '';
     return '';
   }
@@ -268,7 +283,7 @@ function LedgerDialog({ article, warehouseId, onClose }: { article: Article; war
                   <tr key={m.id} className="border-b border-[var(--line,#ccd6d4)]">
                     <td className="py-1 pr-2 whitespace-nowrap">{dateSl(m.occurredOn)}</td>
                     <td className="py-1 pr-2">{MOVEMENT_KIND_LABELS[m.kind]}</td>
-                    <td className="py-1 pr-2 font-mono">{m.documentNumber ?? ''}</td>
+                    <td className="py-1 pr-2 font-mono">{m.documentNumber ?? (m.invoiceNumber ? `račun ${m.invoiceNumber}` : '')}</td>
                     <td className="py-1 pr-2">{describe(m)}</td>
                     <td className="py-1 pr-2 font-mono">{m.lot ?? ''}</td>
                     {multiWarehouse && <td className="py-1 pr-2">{warehousesHook.warehouses.find((w) => w.id === m.warehouseId)?.name}</td>}

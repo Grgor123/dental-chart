@@ -53,7 +53,7 @@ type Route =
   | { page: 'warehouse' }
   // One invoice; `returnTo` is where its back link goes (the patient record
   // or the Računi list), kept when hopping to a credit note and back.
-  | { page: 'invoice'; invoiceId: string; returnTo: Route };
+  | { page: 'invoice'; invoiceId: string; returnTo: Route; sale?: boolean };
 
 function App() {
   const { session, loading, signIn, signOut, signInError, mustSetPassword, setPassword, requestPasswordReset, authLinkError } = useAuth();
@@ -123,9 +123,12 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   const goSettings = () => go({ page: 'settings' });
   const goInvoices = () => go({ page: 'invoices' });
   const goWarehouse = () => go({ page: 'warehouse' });
+  // From any page (Skladišče's "+ Prodaja" …): back returns to that page.
+  const openInvoice = (invoiceId: string, options?: { sale?: boolean }) =>
+    setRoute((from) => ({ page: 'invoice', invoiceId, returnTo: from.page === 'invoice' ? from.returnTo : from, sale: options?.sale }));
 
   return (
-    <AppNavContext.Provider value={{ goWarehouse, setLeaveGuard, confirmLeave }}>
+    <AppNavContext.Provider value={{ goWarehouse, openInvoice, setLeaveGuard, confirmLeave }}>
       {page()}
       {pendingLeave && (
         <ConfirmDialog
@@ -166,9 +169,16 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
         <InvoiceEditor
           key={route.invoiceId}
           invoiceId={route.invoiceId}
+          sale={route.sale}
           onBack={() => setRoute(returnTo)}
-          backLabel={returnTo.page === 'chart' ? `Nazaj na pacienta ${returnTo.patientLabel}` : 'Nazaj na seznam računov'}
-          onBackToInvoices={returnTo.page === 'chart' ? goInvoices : undefined}
+          backLabel={
+            returnTo.page === 'chart'
+              ? `Nazaj na pacienta ${returnTo.patientLabel}`
+              : returnTo.page === 'warehouse'
+                ? 'Nazaj na skladišče'
+                : 'Nazaj na seznam računov'
+          }
+          onBackToInvoices={returnTo.page === 'chart' || returnTo.page === 'warehouse' ? goInvoices : undefined}
           onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo })}
           onSignOut={onSignOut}
           onNavigateHome={goList}
@@ -187,7 +197,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
       return (
         <Invoices
           key={navCount}
-          onOpenInvoice={(invoiceId) => setRoute({ page: 'invoice', invoiceId, returnTo: { page: 'invoices' } })}
+          onOpenInvoice={(invoiceId, options) => setRoute({ page: 'invoice', invoiceId, returnTo: { page: 'invoices' }, sale: options?.sale })}
           onBack={goList}
           onSignOut={onSignOut}
           onNavigateCalendar={goCalendar}

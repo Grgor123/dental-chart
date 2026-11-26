@@ -29,6 +29,9 @@ export interface Issuer {
   defaultPaymentMethod: PaymentMethod;
   /** Adds dental services from the ZZZS šifrant (migration 066). */
   useZzzs: boolean;
+  /** "Računi brez imena kupca" (migration 070): issued invoices name "Končni
+      kupec" and aren't linked to the patient (e.g. a zavod selling products). */
+  anonymousBuyer: boolean;
   /** Issuer details + the practice's print settings. */
   details: InvoiceSettings;
 }
@@ -58,6 +61,7 @@ function rowToIssuer(row: Row, print: Row | null): Issuer {
     paymentMethods: methods,
     defaultPaymentMethod: methods.includes(def) ? def : methods[0],
     useZzzs: !!row.use_zzzs_sifrant,
+    anonymousBuyer: !!row.anonymous_buyer,
     details: rowToInvoiceSettings({
       ...row,
       receipt_width_mm: print?.receipt_width_mm ?? 80,
@@ -180,7 +184,7 @@ export function useIssuers() {
     async (
       shortName: string,
       details: InvoiceSettings = DEFAULT_INVOICE_SETTINGS,
-      payment?: { methods: PaymentMethod[]; defaultMethod: PaymentMethod },
+      payment?: { methods: PaymentMethod[]; defaultMethod: PaymentMethod; anonymousBuyer?: boolean },
     ): Promise<{ id?: string; error?: string }> => {
       if (!practiceId) return { error: 'Ordinacija ni bila najdena — poskusite znova po ponovni prijavi.' };
       // A brand-new row: nothing is copied from the existing issuers.
@@ -192,7 +196,11 @@ export function useIssuers() {
           sort_order: issuers.length,
           ...detailsToRow(details),
           ...(payment
-            ? { payment_methods: PAYMENT_METHODS.filter((m) => payment.methods.includes(m)), default_payment_method: payment.defaultMethod }
+            ? {
+                payment_methods: PAYMENT_METHODS.filter((m) => payment.methods.includes(m)),
+                default_payment_method: payment.defaultMethod,
+                ...(payment.anonymousBuyer ? { anonymous_buyer: true } : {}),
+              }
             : {}),
         })
         .select('id')
@@ -216,11 +224,15 @@ export function useIssuers() {
   );
 
   const setPaymentMethods = useCallback(
-    (id: string, methods: PaymentMethod[], defaultMethod: PaymentMethod) =>
+    (id: string, methods: PaymentMethod[], defaultMethod: PaymentMethod, anonymousBuyer?: boolean) =>
       run(() =>
         supabase
           .from('issuers')
-          .update({ payment_methods: PAYMENT_METHODS.filter((m) => methods.includes(m)), default_payment_method: defaultMethod })
+          .update({
+            payment_methods: PAYMENT_METHODS.filter((m) => methods.includes(m)),
+            default_payment_method: defaultMethod,
+            ...(anonymousBuyer === undefined ? {} : { anonymous_buyer: anonymousBuyer }),
+          })
           .eq('id', id),
       ),
     [run],

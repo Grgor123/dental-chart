@@ -59,6 +59,8 @@ export interface InvoiceLineDraft {
   /** Local key for React lists — not stored. */
   key: string;
   serviceId: string | null;
+  /** An article for sale from Skladišče (migration 070) — issuing takes it out of stock. */
+  articleId?: string | null;
   code: string | null;
   name: string;
   /** Enota mere, copied from the price list (migration 029). */
@@ -135,6 +137,7 @@ function rowToLines(rows: Row[] | null): InvoiceLineDraft[] {
     .map((l) => ({
       key: l.id as string,
       serviceId: (l.service_id as string | null) ?? null,
+      articleId: (l.article_id as string | null) ?? null,
       code: (l.code as string | null) ?? null,
       name: l.name as string,
       unit: (l.unit as string | null) ?? DEFAULT_UNIT,
@@ -234,7 +237,24 @@ const ERROR_MESSAGES: Record<string, string> = {
   invoice_not_cancellable: 'Tega računa ni mogoče stornirati.',
   invoice_not_found: 'Račun ni bil najden.',
   invoice_no_buyer: 'Vpišite plačnika (vsaj ime oz. naziv).',
+  article_kept_in_packages: 'Artikel z UDI kodo (vodi se po paketih) se še ne prodaja na računu.',
+  issuer_has_no_warehouse: 'Izdajatelj nima skladišča (Skladišče → Skladišča).',
 };
+
+/** The buyer of a quick sale (and of an issuer that issues without names, migration 070). */
+export const ANONYMOUS_BUYER_NAME = 'Končni kupec';
+
+/** "+ Prodaja" (migration 070): a draft of the issuer for a buyer who isn't a patient. */
+export async function createSaleDraft(practiceId: string | null, issuerId: string): Promise<{ id?: string; error?: string }> {
+  if (!practiceId) return { error: 'Ordinacija ni bila najdena — poskusite znova po ponovni prijavi.' };
+  const { data, error } = await supabase
+    .from('invoices')
+    .insert({ practice_id: practiceId, issuer_id: issuerId, buyer: { name: ANONYMOUS_BUYER_NAME } })
+    .select('id')
+    .single();
+  if (error) return { error: friendlyError(error.message) };
+  return { id: data.id as string };
+}
 
 function friendlyError(message: string): string {
   const key = Object.keys(ERROR_MESSAGES).find((k) => message.includes(k));
@@ -409,6 +429,7 @@ export function useInvoice(invoiceId: string) {
       .map((l) => ({
         key: l.id as string,
         serviceId: (l.service_id as string | null) ?? null,
+        articleId: (l.article_id as string | null) ?? null,
         code: (l.code as string | null) ?? null,
         name: l.name as string,
         unit: (l.unit as string | null) ?? DEFAULT_UNIT,
@@ -534,6 +555,8 @@ export function useInvoice(invoiceId: string) {
             invoice_id: invoiceId,
             position: i,
             service_id: l.serviceId,
+            // Only sent when set, so saving works before migration 070 too.
+            ...(l.articleId ? { article_id: l.articleId } : {}),
             code: l.code,
             name: l.name,
             unit: l.unit,

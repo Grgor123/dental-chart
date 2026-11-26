@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { useAppNav } from '../../contexts/AppNavContext';
+import { SaleButton } from '../invoices/SaleButton';
 import type { Issuer } from '../../hooks/useIssuers';
 import {
   DOCUMENT_KIND_LABELS,
@@ -22,6 +24,7 @@ type Filter = 'all' | 'draft' | 'receipt';
 const NEW = 'new';
 
 export function DocumentsTab({ issuer }: { issuer: Issuer }) {
+  const { openInvoice } = useAppNav();
   const docs = useStockDocuments(issuer.id);
   const warehousesHook = useWarehouses();
   const suppliersHook = useSuppliers();
@@ -84,9 +87,12 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
             </button>
           ))}
         </div>
-        <button type="button" onClick={newReceipt} className={PRIMARY_BUTTON}>
-          + Nov prevzem
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {openInvoice && <SaleButton issuers={[issuer]} onOpen={(id) => openInvoice(id, { sale: true })} />}
+          <button type="button" onClick={newReceipt} className={PRIMARY_BUTTON}>
+            + Nov prevzem
+          </button>
+        </div>
       </div>
       {(error || docs.error) && <Notice error>{error ?? docs.error}</Notice>}
 

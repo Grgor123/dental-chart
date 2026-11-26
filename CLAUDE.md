@@ -574,7 +574,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`069_receipt_amounts.sql` — all confirmed run (016–019 are the
+`070_warehouse_sales.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -596,10 +596,10 @@ consents (Soglasja)" — 059's signing tablets were removed again by 060; 061 tr
 predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
-and one bill → several invoices, see "Izdajatelji"; 068–069 Skladišče, see
+and one bill → several invoices, see "Izdajatelji"; 068–070 Skladišče, see
 "Skladišče"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(069 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(070 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3586,10 +3586,10 @@ work; a practice with one issuer sees no difference.
   Vault functions, `issue_bill`) — passed 2026-11-19 (112/112).
 - **Plan, remaining phases** (agreed 2026-11-19): 3. Skladišče menu + items
   for sale (stock per issuer) — phase 1 built 2026-11-26, see "Skladišče"; 4. Prodaja — quick sale without
-  a patient (scan → price → payment → FURS receipt); 6. reports/export per
-  issuer. **Decided, not built**: invoices of a product-selling issuer
-  without the buyer's name (GDPR between separate entities — Gregor: "without
-  name"); printing a split bill on one sheet. **Before production**: each
+  a patient — built 2026-11-26, see "Skladišče phase 2"; 6. reports/export per
+  issuer. **Built 2026-11-26** ("Skladišče phase 2"): invoices of a product-selling
+  issuer without the buyer's name (GDPR between separate entities). **Not
+  built**: printing a split bill on one sheet. **Before production**: each
   issuer's real FURS certificate from eDavki + premise registration.
 
 ### Skladišče (warehouse) — phase 1
@@ -3672,12 +3672,50 @@ https://claude.ai/artifact/5BWGb91jXFjvibVteAocjb
   movements, balances, numbering; no warehouse/article/receipt with another
   practice's issuer; no posting/cancelling another practice's document) —
   passed 2026-11-26 (127/127).
-- **Next phases** (plan page): 2. zavod sales — an article on an invoice
-  issues stock (average value), quick Prodaja without a patient; 3. write-off
-  / return documents for quantity articles, room transfers if needed;
-  4. inventura (count, differences booked) and statistics (bought / sold /
-  margin); later: opening stock import from Čebelica (CSV), material cost per
-  service.
+- **Next phases** (plan page): 3. write-off / return documents for quantity
+  articles, room transfers if needed; 4. inventura (count, differences booked)
+  and statistics (bought / sold / margin); later: opening stock import from
+  Čebelica (CSV), material cost per service.
+
+### Skladišče phase 2 — sales on invoices
+
+**Status: built and tested by Gregor on localhost (2026-11-26)** — migration
+070 run, no functions. Gregor's choices: articles picked directly on the
+invoice (not linked Cenik items); "+ Prodaja" on Računi and Skladišče →
+Dokumenti; stock may go below zero (warn, never block a sale); per-issuer
+"Računi brez imena kupca" built now.
+
+- **Invoice lines** gain `article_id` (an article "za prodajo", kept by
+  quantity — packaged/UDI articles are refused, `article_kept_in_packages`;
+  Artikli marks them "ne na računu"), `warehouse_id`, `stock_cost`. The item
+  search (`ServicePicker`) lists the articles after the services with stock
+  and sale price; an exact EAN / šifra + Enter (scanner) adds the article at
+  once, again = quantity +1. A line's issuer is its service's or article's
+  (`invoice_line_issuer()`), so `issue_bill()` splits a patient bill with a
+  zavod article as with Cenik items.
+- **Stock on issue** (trigger `invoice_stock_on_issue` after status → issued):
+  each article line leaves the issuer's first active warehouse at the average
+  price (movement `sale`, `stock_movements.invoice_line_id`); a credit note
+  (`cancel_invoice()` copies article, warehouse, stock value) returns it at
+  exactly that value (`sale_return`). `_stock_apply()` gained
+  `p_invoice_line_id` and the flag `app.stock_allow_negative` (only invoices
+  set it): stock may go below zero — the draft warns in amber ("po izdaji bo
+  zaloga pod ničlo"), Zaloga shows the number red with "prodano več, kot je
+  prevzeto" beside it (two short lines, row height unchanged — Gregor).
+  Dnevnik shows "Prodaja (račun)" / "Storno prodaje (dobropis)" + number.
+- **"+ Prodaja"** (`SaleButton.tsx`, `createSaleDraft()`): a draft of the
+  issuer for "Končni kupec" opened as "Prodaja (osnutek)" with the search
+  focused; on Računi only issuers with articles for sale (several → pick one);
+  from Skladišče the back link returns there (`AppNavContext.openInvoice`).
+- **"Računi brez imena kupca"** (`issuers.anonymous_buyer`, Izdajatelji under
+  Načini plačila, saved with the details): on issue (trigger
+  `invoice_anonymous_buyer`) the buyer becomes "Končni kupec" and the invoice
+  loses its patient/appointment link — also the zavod's part of a patient's
+  bill — unless the draft names a buyer with a tax number (a company). The
+  draft needs no payer then. Seen live: with the switch off a zavod invoice
+  from "+ Nov račun" still asks for a payer (as designed).
+- **Tenant isolation**: section 4z (another practice's article on own invoice,
+  changing another practice's issuer) — added, not yet run.
 
 ### Chart printout (A4)
 
@@ -6102,7 +6140,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-26 (Skladišče phase 1 — articles per issuer, suppliers,
+*Last updated: 2026-11-26, later (Skladišče phase 2 — articles for sale on
+invoices with EAN scanning, stock out on issue and back on storno, negative
+stock allowed with a warning, "+ Prodaja", "Računi brez imena kupca" per
+issuer — migration 070. See "Skladišče phase 2".)*
+
+*Previous entry: 2026-11-26 (Skladišče phase 1 — articles per issuer, suppliers,
 warehouses, receipts with invoice-like amounts, average-price ledger, stock
 on a date, Dnevnik, CSV import, supplier in the recall search, product rows
 per ordinacija on Materiali → Zaloga — migrations 068–069. See "Skladišče".)*
