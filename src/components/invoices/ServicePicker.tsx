@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { Service } from '../../hooks/usePriceList';
+import { codeKey } from '../../hooks/useWarehouse';
 import { formatEur } from '../../../supabase/functions/_shared/invoice/render';
 
 // Shared by the invoice draft and the predračun editor.
@@ -12,6 +13,8 @@ export interface PickerArticle {
   name: string;
   code: string | null;
   ean: string | null;
+  /** Every code it's found by, normalised (codeKey — EAN, HIBC / GS1, extra codes). */
+  keys: string[];
   priceEur: number | null;
   unit: string;
   onHand: number;
@@ -85,7 +88,8 @@ export function ServicePicker({
   function exactArticle(): PickerArticle | null {
     const q = query.trim();
     if (!q || !articles) return null;
-    return articles.items.find((a) => a.ean === q || (a.code ?? '').toLowerCase() === q.toLowerCase()) ?? null;
+    const key = codeKey(q);
+    return articles.items.find((a) => (key && a.keys.includes(key)) || (a.code ?? '').toLowerCase() === q.toLowerCase()) ?? null;
   }
 
   const firstArticle = entries.findIndex((e) => e.kind === 'article');

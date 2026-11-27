@@ -5,7 +5,10 @@ import { useMaterialSettings } from '../../hooks/useMaterials';
 import {
   DOCUMENT_KIND_LABELS,
   cancelStockDocument,
+  addArticleCode,
   createReceipt,
+  findArticleByCode,
+  scanCodeOf,
   dateSl,
   decimalText,
   deleteStockDraft,
@@ -103,6 +106,8 @@ function blankReceipt(issuerId: string, warehouseId: string): StockDocument {
     supplierDocDate: null,
     deliveryNoteNumber: null,
     note: null,
+    reason: null,
+    roomId: null,
     discountPercent: 0,
     extraCosts: 0,
     extraCostsVatRate: 22,
@@ -298,6 +303,7 @@ export function ReceiptEditor({
       expiryDate: expiry,
       productionDate: scan?.productionDate ?? null,
       rawCode: scan?.raw ?? null,
+      itemId: null,
       netAmount: null,
       lineNet: null,
       lineVat: null,
@@ -315,13 +321,17 @@ export function ReceiptEditor({
     const scan = parseUdi(text);
     if (scan) {
       const known = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);
+      // An article kept by quantity that answers to this code — its own or an
+      // extra one (another producer, migrations 072–073).
+      const byQuantity = findArticleByCode(issuerArticles, text) ?? findArticleByCode(articlesHook.articles, text);
       if (known) void addArticle(known, scan);
+      else if (byQuantity) void addArticle(byQuantity, null);
       else setNewArticle({ scan, ean: null, name: '' });
       return true;
     }
     const digits = text.replace(/\s/g, '');
     if (/^\d{8,14}$/.test(digits)) {
-      const known = issuerArticles.find((a) => a.ean === digits) ?? articlesHook.articles.find((a) => a.ean === digits);
+      const known = findArticleByCode(issuerArticles, digits) ?? findArticleByCode(articlesHook.articles, digits);
       if (known) void addArticle(known, null);
       else setNewArticle({ scan: null, ean: digits, name: '' });
       return true;
@@ -863,13 +873,26 @@ export function ReceiptEditor({
           key={`${newArticle.scan?.raw ?? ''}|${newArticle.ean ?? ''}|${newArticle.name}`}
           request={newArticle}
           mdrEnabled={mdrEnabled}
+          existing={issuerArticles.filter((a) => !a.productCode)}
+          onAttach={async (article) => {
+            // Another producer's code for an article we already have (migration 073).
+            const code = newArticle.scan?.raw ?? newArticle.ean ?? '';
+            const r = await addArticleCode(practiceId, article.id, code);
+            if (r.error) return r.error;
+            articlesHook.reload();
+            setNewArticle(null);
+            await addArticle(article, null);
+            setMessage({ text: `✓ Koda je dodana artiklu ${article.name} — naslednjič ga skener najde sam.`, error: false });
+            return null;
+          }}
           onCancel={() => setNewArticle(null)}
-          onCreate={async (fields) => {
-            const r = newArticle.scan
-              ? await articlesHook.createFromScan(issuer.id, newArticle.scan.codeType, newArticle.scan.productCode, fields)
-              : await articlesHook.create(issuer.id, fields);
+          onCreate={async ({ byQuantity, ...fields }) => {
+            const r =
+              newArticle.scan && !byQuantity
+                ? await articlesHook.createFromScan(issuer.id, newArticle.scan.codeType, newArticle.scan.productCode, fields)
+                : await articlesHook.create(issuer.id, newArticle.scan ? { ...fields, scanCode: scanCodeOf(newArticle.scan) } : fields);
             if (r.error || !r.article) return r.error ?? 'Artikla ni mogoče shraniti.';
-            const scan = newArticle.scan;
+            const scan = byQuantity ? null : newArticle.scan;
             setNewArticle(null);
             await addArticle(r.article, scan);
             return null;
@@ -1093,25 +1116,28 @@ function TotalRow({ label, value }: { label: string; value: number }) {
 }
 
 /** Scan field + article search: a code (UDI / EAN) adds at once, text searches; no match → new article. */
-function ArticleEntry({
+export function ArticleEntry({
   articles,
   disabled,
   onCode,
   onPick,
   onCreate,
+  onNotFound,
 }: {
   articles: Article[];
   disabled: boolean;
   onCode: (text: string) => boolean;
   onPick: (article: Article) => void;
-  onCreate: (name: string) => void;
+  /** Offer "+ Nov artikel" (a receipt); without it an unknown text calls onNotFound. */
+  onCreate?: (name: string) => void;
+  onNotFound?: (text: string) => void;
 }) {
   const [text, setText] = useState('');
   const [cameraOpen, setCameraOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const q = text.trim().toLowerCase();
   const matches = q.length >= 2 ? articles.filter((a) => `${a.sku ?? ''} ${a.name} ${a.ean ?? ''}`.toLowerCase().includes(q)).slice(0, 8) : [];
-  const offerNew = q.length >= 2 && !/^\d{8,14}$/.test(text.replace(/\s/g, ''));
+  const offerNew = !!onCreate && q.length >= 2 && !/^\d{8,14}$/.test(text.replace(/\s/g, ''));
 
   function submit(value: string) {
     if (!value.trim()) return;
@@ -1120,7 +1146,8 @@ function ArticleEntry({
       return;
     }
     if (matches.length) onPick(matches[0]);
-    else onCreate(value.trim());
+    else if (onCreate) onCreate(value.trim());
+    else onNotFound?.(value.trim());
     setText('');
     inputRef.current?.focus();
   }
@@ -1185,7 +1212,7 @@ function ArticleEntry({
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
-                  onCreate(text.trim());
+                  onCreate?.(text.trim());
                   setText('');
                 }}
                 className="w-full px-3 py-1.5 text-left text-sm font-semibold text-[var(--accent,#2e6e62)] hover:bg-[#eaf4f1]"
@@ -1201,7 +1228,10 @@ function ArticleEntry({
           onClose={() => setCameraOpen(false)}
           onScan={(code) => {
             setCameraOpen(false);
-            if (!onCode(code)) onCreate(code.trim());
+            if (!onCode(code)) {
+              if (onCreate) onCreate(code.trim());
+              else onNotFound?.(code.trim());
+            }
           }}
         />
       )}
@@ -1213,11 +1243,16 @@ function ArticleEntry({
 function NewArticleCard({
   request,
   mdrEnabled,
+  existing,
+  onAttach,
   onCreate,
   onCancel,
 }: {
   request: NewArticleRequest;
   mdrEnabled: boolean;
+  /** Articles kept by quantity that a scanned code could belong to (another producer). */
+  existing: Article[];
+  onAttach: (article: Article) => Promise<string | null>;
   onCreate: (fields: {
     name: string;
     sku: string | null;
@@ -1227,16 +1262,26 @@ function NewArticleCard({
     consumable: boolean;
     trackMdr: boolean;
     singleUse: boolean;
+    /** A scanned code kept by quantity (no LOT / expiry / MDR — migration 072). */
+    byQuantity: boolean;
   }) => Promise<string | null>;
   onCancel: () => void;
 }) {
-  const udi = !!request.scan;
+  // A code with a LOT or expiry is usually a package to trace; a product-only
+  // code (wipes, gloves …) usually just needs its stock counted.
+  const [byQuantity, setByQuantity] = useState(!!request.scan && !request.scan.lot && !request.scan.expiry && !request.scan.serial);
+  const udi = !!request.scan && !byQuantity;
+  const hasCode = !!request.scan || !!request.ean;
+  // "Same article, another producer": the code is added to an existing article.
+  const [attachQuery, setAttachQuery] = useState('');
+  const attachQ = attachQuery.trim().toLowerCase();
+  const attachMatches = attachQ.length >= 2 ? existing.filter((a) => `${a.sku ?? ''} ${a.name}`.toLowerCase().includes(attachQ)).slice(0, 6) : [];
   const [name, setName] = useState(request.name);
   const [sku, setSku] = useState('');
   const [unit, setUnit] = useState('kos');
   const [ean, setEan] = useState(request.ean ?? '');
-  const [forSale, setForSale] = useState(!udi);
-  const [consumable, setConsumable] = useState(udi);
+  const [forSale, setForSale] = useState(!request.scan);
+  const [consumable, setConsumable] = useState(!!request.scan);
   const [trackMdr, setTrackMdr] = useState(udi && mdrEnabled);
   const [singleUse, setSingleUse] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1258,6 +1303,7 @@ function NewArticleCard({
       consumable,
       trackMdr: udi && mdrEnabled && trackMdr,
       singleUse: udi && mdrEnabled && trackMdr && singleUse,
+      byQuantity,
     });
     setBusy(false);
     setError(e);
@@ -1267,8 +1313,73 @@ function NewArticleCard({
   return (
     <div className="flex flex-col gap-2 rounded border border-[var(--line,#ccd6d4)] bg-[#f6f8f7] p-3">
       <p className="text-sm font-semibold text-[var(--ink,#1c2624)]">Nov artikel</p>
+      {hasCode && existing.length > 0 && (
+        <div className="relative flex flex-col gap-1 rounded border border-dashed border-[var(--line,#ccd6d4)] bg-white p-2 text-xs text-[var(--ink-soft,#45524f)]">
+          <span>
+            <strong className="text-[var(--ink,#1c2624)]">Je to artikel, ki ga že imate (drug proizvajalec)?</strong> Poiščite ga — koda se mu doda in
+            šteje se na isto zalogo.
+          </span>
+          <input
+            value={attachQuery}
+            onChange={(e) => setAttachQuery(e.target.value)}
+            placeholder="Naziv ali šifra obstoječega artikla …"
+            className={`${FIELD_INPUT} w-72`}
+          />
+          {attachMatches.length > 0 && (
+            <ul className="flex max-w-md flex-col">
+              {attachMatches.map((a) => (
+                <li key={a.id}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      const e = await onAttach(a);
+                      setBusy(false);
+                      setError(e);
+                    }}
+                    className="w-full rounded px-2 py-1 text-left text-sm text-[var(--ink,#1c2624)] hover:bg-[#eaf4f1]"
+                  >
+                    {a.sku && <span className="mr-2 font-semibold">{a.sku}</span>}
+                    {a.name}
+                    <span className="ml-2 text-xs text-[var(--accent,#2e6e62)]">dodaj kodo temu artiklu</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <span>Sicer spodaj ustvarite nov artikel.</span>
+        </div>
+      )}
+      {request.scan && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-soft,#45524f)]">
+          Vodi se:
+          {(
+            [
+              [false, 'po paketih (LOT, rok, MDR)'],
+              [true, 'po količini (rokavice, robčki …)'],
+            ] as [boolean, string][]
+          ).map(([value, text]) => (
+            <button
+              key={text}
+              type="button"
+              onClick={() => setByQuantity(value)}
+              className={`rounded-full px-2.5 py-1 ${
+                byQuantity === value ? 'bg-[var(--accent,#2e6e62)] font-semibold text-white' : 'border border-[var(--line,#ccd6d4)] bg-white text-[var(--ink,#1c2624)]'
+              }`}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+      )}
       <p className="text-xs text-[var(--ink-soft,#45524f)]">
-        {udi ? (
+        {request.scan && byQuantity ? (
+          <>
+            Koda <span className="font-mono">{request.scan.productCode}</span> — artikel se bo vodil po količini (brez LOT, roka in MDR). Naslednjič
+            ga skener najde sam; porabo vnesete v Zaloga → Odpiši.
+          </>
+        ) : udi ? (
           <>
             Koda UDI <span className="font-mono">{request.scan!.productCode}</span>
             {request.scan!.lot ? ` · LOT ${request.scan!.lot}` : ''}

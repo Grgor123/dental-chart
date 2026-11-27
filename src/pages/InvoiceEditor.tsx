@@ -640,6 +640,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
         name: a.name,
         code: a.sku,
         ean: a.ean,
+        keys: a.keys,
         priceEur: a.salePrice,
         unit: a.unit,
         onHand: a.onHand,

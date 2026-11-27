@@ -792,6 +792,65 @@ async function main() {
     }
   }
 
+  // 4aa. Odpis / Vračilo / Poraba (071_stock_outflows.sql) — account 2 can't
+  // write off from account 1's warehouse, and can't name account 1's article
+  // or package on its own write-off.
+  if (account1PracticeId) {
+    const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    const { data: account1Warehouse } = await client1.from('warehouses').select('id, issuer_id').limit(1).maybeSingle();
+    if (account1Warehouse) {
+      const { data: spoofDoc, error: spoofDocError } = await client2
+        .from('stock_documents')
+        .insert({ practice_id: account2Practice?.practice_id, issuer_id: account1Warehouse.issuer_id, warehouse_id: account1Warehouse.id, kind: 'writeoff' })
+        .select('id');
+      check("account 2 cannot write off from account 1's warehouse", !!spoofDocError, spoofDocError ? spoofDocError.message : `insert unexpectedly succeeded (${spoofDoc?.length ?? 0})`);
+      if (spoofDoc?.length) await client2.from('stock_documents').delete().eq('id', spoofDoc[0].id);
+    }
+    const { data: ownWarehouse } = await client2.from('warehouses').select('id, issuer_id').limit(1).maybeSingle();
+    const { data: account1Item } = await client1.from('material_items').select('id, product_id').limit(1).maybeSingle();
+    if (ownWarehouse && account1Item) {
+      const { data: ownDoc } = await client2
+        .from('stock_documents')
+        .insert({ practice_id: account2Practice?.practice_id, issuer_id: ownWarehouse.issuer_id, warehouse_id: ownWarehouse.id, kind: 'writeoff' })
+        .select('id')
+        .single();
+      if (ownDoc) {
+        const { error: lineSpoof } = await client2
+          .from('stock_document_lines')
+          .insert({ document_id: ownDoc.id, practice_id: account2Practice?.practice_id, article_id: account1Item.product_id, item_id: account1Item.id, quantity: 1 });
+        check("account 2 cannot write off account 1's package", !!lineSpoof, lineSpoof ? lineSpoof.message : 'insert unexpectedly succeeded');
+        await client2.from('stock_documents').delete().eq('id', ownDoc.id);
+      }
+    }
+  }
+
+  // 4ab. Scan codes (072_article_scan_code.sql) — account 2 can't switch
+  // account 1's packaged article to quantity.
+  if (account1PracticeId) {
+    const { data: account1Packaged } = await client1.from('material_products').select('id').not('product_code', 'is', null).limit(1).maybeSingle();
+    if (account1Packaged) {
+      const { error: convertSpoof } = await client2.rpc('article_to_quantity', { p_article_id: account1Packaged.id });
+      check("account 2 cannot switch account 1's article to quantity", !!convertSpoof, convertSpoof ? convertSpoof.message : 'call unexpectedly succeeded');
+    }
+  }
+
+  // 4ac. Extra article codes (073_article_codes.sql) — account 2 can't add a
+  // code to account 1's article or read account 1's codes.
+  if (account1PracticeId) {
+    const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    const { data: account1Article } = await client1.from('material_products').select('id').is('product_code', null).limit(1).maybeSingle();
+    if (account1Article) {
+      for (const practiceId of [account1PracticeId, account2Practice?.practice_id]) {
+        const { error: codeSpoof } = await client2
+          .from('article_codes')
+          .insert({ practice_id: practiceId, article_id: account1Article.id, code: 'gs1:09999999999994' });
+        check(`account 2 cannot add a code to account 1's article (practice ${practiceId === account1PracticeId ? '1' : '2'})`, !!codeSpoof, codeSpoof ? codeSpoof.message : 'insert unexpectedly succeeded');
+      }
+    }
+    const { data: leakedCodes } = await client2.from('article_codes').select('id').eq('practice_id', account1PracticeId).limit(5);
+    check("account 2 cannot read account 1's article codes", !leakedCodes || leakedCodes.length === 0, `${leakedCodes?.length ?? 0} row(s) visible`);
+  }
+
   // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
   // article on its own invoice (that would move account 1's stock on issue),
   // and can't switch account 1's issuer to "no buyer name".

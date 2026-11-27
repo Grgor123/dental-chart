@@ -1,7 +1,21 @@
 import { useMemo, useState } from 'react';
 import { issuerLabel, type Issuer } from '../../hooks/useIssuers';
 import { useMaterialSettings } from '../../hooks/useMaterials';
-import { decimalText, formatNumber, parseDecimal, useArticles, type Article, type ArticleFields } from '../../hooks/useWarehouse';
+import { usePracticeContext } from '../../contexts/PracticeContext';
+import {
+  addArticleCode,
+  articleToQuantity,
+  removeArticleCode,
+  decimalText,
+  formatNumber,
+  parseDecimal,
+  scanCodeLabel,
+  scanCodeOf,
+  useArticles,
+  type Article,
+  type ArticleFields,
+} from '../../hooks/useWarehouse';
+import { parseUdi } from '../../lib/udi';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ArticleImportDialog } from './ArticleImportDialog';
 import { CommitInput, FIELD_INPUT, Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
@@ -28,6 +42,7 @@ const EMPTY = {
 
 export function ArticlesTab({ issuer }: { issuer: Issuer }) {
   const hook = useArticles();
+  const { practiceId } = usePracticeContext();
   const mdrEnabled = useMaterialSettings().settings.mdrEnabled;
   const [kind, setKind] = useState<Kind>('all');
   const [filter, setFilter] = useState('');
@@ -214,8 +229,8 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
         </button>
       </form>
       <p className="-mt-2 text-xs text-[var(--muted,#6f7c79)]">
-        Material s kodo UDI (DataMatrix) dodate najlažje tako, da paket skenirate pri prevzemu — artikel se ustvari sam in se vodi po paketih (LOT,
-        rok uporabe).
+        Material s kodo UDI dodate najlažje tako, da ga skenirate pri prevzemu — artikel se ustvari sam. Izberete, ali se vodi po paketih (LOT,
+        rok uporabe, MDR) ali po količini (rokavice, robčki …, porabo vnesete v Zaloga → Odpiši).
       </p>
       {restorable && (
         <div className="flex flex-wrap items-center gap-2 rounded border border-[#d99a00] bg-[#fff6e0] px-3 py-2 text-sm text-[#7a4f00]">
@@ -300,11 +315,82 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                   </td>
                   <td className="w-40 py-0.5 pr-2">
                     {a.productCode ? (
-                      <span className="block px-1.5 font-mono text-xs text-[var(--ink-soft,#45524f)]" title="Koda UDI — vodi se po paketih">
-                        {a.productCode}
-                      </span>
+                      <>
+                        <span className="block px-1.5 font-mono text-xs text-[var(--ink-soft,#45524f)]" title="Koda UDI — vodi se po paketih">
+                          {a.productCode}
+                        </span>
+                        <button
+                          type="button"
+                          title="Za potrošni material brez sledenja paketom (rokavice, robčki …). Mogoče, dokler artikel nima nobenega paketa."
+                          onClick={async () => {
+                            const r = await articleToQuantity(a.id);
+                            if (r.error) setMessage({ text: r.error, error: true });
+                            else {
+                              setMessage({ text: `✓ ${a.name} se zdaj vodi po količini.`, error: false });
+                              hook.reload();
+                            }
+                          }}
+                          className="px-1.5 text-[10px] text-[var(--accent,#2e6e62)] hover:underline"
+                        >
+                          → vodi po količini
+                        </button>
+                      </>
                     ) : (
-                      <CommitInput value={a.ean ?? ''} ariaLabel="EAN" onCommit={(t) => save(a.id, { ean: t.replace(/\s/g, '') })} />
+                      <>
+                        <CommitInput value={a.ean ?? ''} ariaLabel="EAN" placeholder="EAN" onCommit={(t) => save(a.id, { ean: t.replace(/\s/g, '') })} />
+                        {/* HIBC / GS1 code of a quantity article (migration 072) — scan it into this field. */}
+                        <CommitInput
+                          value={scanCodeLabel(a.scanCode)}
+                          ariaLabel="Koda HIBC / GS1"
+                          placeholder="koda HIBC / GS1"
+                          className="font-mono text-xs"
+                          onCommit={(t) => {
+                            if (!t.trim()) return save(a.id, { scanCode: null });
+                            const scan = parseUdi(t);
+                            if (!scan) {
+                              setMessage({ text: 'Kode ni mogoče prebrati — skenirajte črtno kodo HIBC / GS1 z embalaže.', error: true });
+                              return { error: 'parse' };
+                            }
+                            return save(a.id, { scanCode: scanCodeOf(scan) });
+                          }}
+                        />
+                        {/* Other producers' codes for the same article (migration 073). */}
+                        {a.codes.map((c) => (
+                          <span key={c.id} className="flex items-center gap-1 px-1.5 font-mono text-[11px] text-[var(--ink-soft,#45524f)]">
+                            {scanCodeLabel(c.code)}
+                            <button
+                              type="button"
+                              aria-label="Odstrani kodo"
+                              title="Odstrani to kodo"
+                              onClick={async () => {
+                                const r = await removeArticleCode(c.id);
+                                if (r.error) setMessage({ text: r.error, error: true });
+                                else hook.reload();
+                              }}
+                              className="text-[var(--muted,#6f7c79)] hover:text-[var(--danger,#b3261e)]"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        ))}
+                        <CommitInput
+                          value=""
+                          ariaLabel="Dodatna koda"
+                          placeholder="+ koda drugega proizv."
+                          className="text-xs"
+                          onCommit={async (t) => {
+                            if (!t.trim()) return;
+                            const r = await addArticleCode(practiceId, a.id, t);
+                            if (r.error) {
+                              setMessage({ text: r.error, error: true });
+                              return { error: r.error };
+                            }
+                            setMessage({ text: `✓ Koda dodana artiklu ${a.name}.`, error: false });
+                            hook.reload();
+                            return { error: 'clear' };
+                          }}
+                        />
+                      </>
                     )}
                   </td>
                   <td className="py-0.5 pr-2 text-right tabular-nums text-[var(--ink-soft,#45524f)]">

@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { SaleButton } from '../invoices/SaleButton';
+import { useRooms } from '../../hooks/useRooms';
+import { OutflowEditor } from './OutflowEditor';
 import type { Issuer } from '../../hooks/useIssuers';
 import {
   DOCUMENT_KIND_LABELS,
+  WRITEOFF_REASON_LABELS,
+  isOutflow,
   formatNumber,
   useStockDocuments,
   useSuppliers,
@@ -19,9 +23,11 @@ import { Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
 // were in stock before the warehouse existed). "+ Nov prevzem" opens a draft;
 // a draft is booked with "Potrdi prevzem" and then can only be cancelled.
 
-type Filter = 'all' | 'draft' | 'receipt';
+type Filter = 'all' | 'draft' | 'receipt' | 'outflow';
 
 const NEW = 'new';
+// Odpis / Vračilo / Poraba are made from Zaloga → "Odpiši" (migration 071);
+// here they're listed, opened and can be cancelled.
 
 export function DocumentsTab({ issuer }: { issuer: Issuer }) {
   const { openInvoice } = useAppNav();
@@ -29,6 +35,7 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
   const warehousesHook = useWarehouses();
   const suppliersHook = useSuppliers();
   const [openId, setOpenId] = useState<string | null>(null);
+  const { rooms } = useRooms();
   const [filter, setFilter] = useState<Filter>('all');
   const [error, setError] = useState<string | null>(null);
   const warehouses = warehousesHook.warehouses.filter((w) => w.issuerId === issuer.id);
@@ -42,6 +49,24 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
     }
     setError(null);
     setOpenId(NEW);
+  }
+
+  const openDoc = openId ? docs.documents.find((d) => d.id === openId) : null;
+  if (openId && openDoc && isOutflow(openDoc.kind)) {
+    return (
+      <OutflowEditor
+        documentId={openId}
+        kind={openDoc.kind}
+        newWarehouseId={warehouses.find((w) => !w.archived)?.id ?? ''}
+        issuer={issuer}
+        warehouses={warehouses}
+        suppliersHook={suppliersHook}
+        onClose={() => {
+          setOpenId(null);
+          docs.reload();
+        }}
+      />
+    );
   }
 
   if (openId) {
@@ -60,7 +85,11 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
     );
   }
 
-  const shown = docs.documents.filter((d) => filter === 'all' || (filter === 'draft' ? d.status === 'draft' : d.kind === 'receipt'));
+  const shown = docs.documents.filter(
+    (d) =>
+      filter === 'all' ||
+      (filter === 'draft' ? d.status === 'draft' : filter === 'outflow' ? isOutflow(d.kind) : d.kind === 'receipt'),
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -70,6 +99,7 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
             [
               ['all', 'Vsi'],
               ['receipt', 'Prevzemi'],
+              ['outflow', 'Odpisi, vračila, poraba'],
               ['draft', 'Osnutki'],
             ] as [Filter, string][]
           ).map(([key, label]) => (
@@ -110,7 +140,7 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
                 <th className="py-1.5 pr-3">Dokument št.</th>
                 <th className="py-1.5 pr-3">Vrsta</th>
                 <th className="py-1.5 pr-3">Datum</th>
-                <th className="py-1.5 pr-3">Dobavitelj</th>
+                <th className="py-1.5 pr-3">Dobavitelj / ordinacija / razlog</th>
                 <th className="py-1.5 pr-3">Dobavnica / račun</th>
                 {warehouses.length > 1 && <th className="py-1.5 pr-3">Skladišče</th>}
                 <th className="py-1.5 pr-3 text-right">Osnova</th>
@@ -125,6 +155,7 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
                   key={d.id}
                   doc={d}
                   warehouse={warehouses.length > 1 ? (warehouseName.get(d.warehouseId) ?? '') : null}
+                  roomName={d.roomId ? (rooms.find((r) => r.id === d.roomId)?.name ?? '') : null}
                   onOpen={() => setOpenId(d.id)}
                 />
               ))}
@@ -136,7 +167,17 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
   );
 }
 
-function DocumentRow({ doc, warehouse, onOpen }: { doc: StockDocument; warehouse: string | null; onOpen: () => void }) {
+function DocumentRow({
+  doc,
+  warehouse,
+  roomName,
+  onOpen,
+}: {
+  doc: StockDocument;
+  warehouse: string | null;
+  roomName: string | null;
+  onOpen: () => void;
+}) {
   const cancelled = doc.status === 'cancelled';
   return (
     <tr className={`border-b border-[var(--line,#ccd6d4)] ${cancelled ? 'text-[var(--muted,#6f7c79)] line-through' : ''}`}>
@@ -146,14 +187,16 @@ function DocumentRow({ doc, warehouse, onOpen }: { doc: StockDocument; warehouse
       </td>
       <td className="py-1.5 pr-3">{DOCUMENT_KIND_LABELS[doc.kind]}</td>
       <td className="py-1.5 pr-3 whitespace-nowrap">{dateSl(doc.docDate)}</td>
-      <td className="py-1.5 pr-3">{doc.supplierName ?? ''}</td>
+      <td className="py-1.5 pr-3">{doc.supplierName ?? roomName ?? (doc.reason ? WRITEOFF_REASON_LABELS[doc.reason] : '')}</td>
       <td className="py-1.5 pr-3">{doc.supplierDocNumber ?? ''}</td>
       {warehouse !== null && <td className="py-1.5 pr-3">{warehouse}</td>}
       <td className="py-1.5 pr-3 text-right tabular-nums">{doc.totalNet != null ? formatNumber(doc.totalNet) : ''}</td>
       <td className="py-1.5 pr-3 text-right tabular-nums">
         {doc.totalNet != null && doc.totalVat != null ? formatNumber(doc.totalNet + doc.totalVat) : ''}
       </td>
-      <td className="py-1.5 pr-3 text-right tabular-nums">{doc.totalCost != null ? formatNumber(doc.totalCost) : ''}</td>
+      <td className="py-1.5 pr-3 text-right tabular-nums">
+        {doc.totalCost != null ? `${isOutflow(doc.kind) && doc.totalCost ? '−' : ''}${formatNumber(doc.totalCost)}` : ''}
+      </td>
       <td className="py-1.5 text-right">
         <button type="button" onClick={onOpen} className={`${SECONDARY_BUTTON} text-xs no-underline`}>
           {doc.status === 'draft' ? 'Uredi' : 'Odpri'}

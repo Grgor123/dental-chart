@@ -226,7 +226,7 @@ export function useMaterialProducts() {
 
 // ---------------------------------------------------------------- Stock
 
-export type MaterialItemStatus = 'in_stock' | 'open' | 'used_up' | 'discarded';
+export type MaterialItemStatus = 'in_stock' | 'open' | 'used_up' | 'discarded' | 'returned';
 
 export interface MaterialItem {
   id: string;
@@ -809,6 +809,8 @@ export interface RecallReceipt {
   lot: string | null;
   expiryDate: string | null;
   quantity: number;
+  /** A return to the supplier (Vračilo, migration 071) rather than a delivery. */
+  returned: boolean;
 }
 
 /** The receipts (deliveries) that brought in a recalled product/lot — who supplied it, when, how much. */
@@ -822,7 +824,7 @@ export async function searchRecallReceipts(productQuery: string, lot: string): P
       'id, lot, expiry_date, quantity, material_products(name), stock_documents!inner(number, doc_date, status, kind, supplier_doc_number, delivery_note_number, suppliers(name))'
     )
     .eq('stock_documents.status', 'posted')
-    .eq('stock_documents.kind', 'receipt')
+    .in('stock_documents.kind', ['receipt', 'return'])
     .limit(200);
   if (code) {
     const { data: articles } = await supabase
@@ -843,7 +845,7 @@ export async function searchRecallReceipts(productQuery: string, lot: string): P
     expiry_date: string | null;
     quantity: number;
     material_products: { name: string } | null;
-    stock_documents: NonNullable<NonNullable<SupplyRow>['stock_document_lines']>['stock_documents'];
+    stock_documents: NonNullable<NonNullable<SupplyRow>['stock_document_lines']>['stock_documents'] & { kind?: string };
   };
   return ((data ?? []) as unknown as Row[])
     .map((r) => ({
@@ -853,6 +855,7 @@ export async function searchRecallReceipts(productQuery: string, lot: string): P
       lot: r.lot,
       expiryDate: r.expiry_date,
       quantity: Number(r.quantity),
+      returned: r.stock_documents?.kind === 'return',
     }))
     .filter((r) => r.supply)
     .sort((a, b) => b.supply.receiptDate.localeCompare(a.supply.receiptDate));

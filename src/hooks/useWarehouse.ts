@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { usePracticeContext } from '../contexts/PracticeContext';
-import type { UdiCodeType } from '../lib/udi';
+import { parseUdi, type ParsedUdi, type UdiCodeType } from '../lib/udi';
 import { roundCents } from '../../supabase/functions/_shared/invoice/calc';
 
 // Skladišče, phase 1 (migration 068): articles (material_products, now with
@@ -12,6 +12,66 @@ import { roundCents } from '../../supabase/functions/_shared/invoice/calc';
 // part of the value.
 
 // ---------------------------------------------------------------- Helpers
+
+/** The scan code a quantity article remembers for an HIBC / GS1 scan (migration 072). */
+export function scanCodeOf(scan: Pick<ParsedUdi, 'codeType' | 'productCode'>): string {
+  return `${scan.codeType}:${scan.productCode}`;
+}
+
+/** "hibc:H9714731160" → "H9714731160" (for display). */
+export function scanCodeLabel(code: string | null): string {
+  return code ? code.replace(/^(gs1|hibc):/, '') : '';
+}
+
+/**
+ * Any scanned or typed code, normalised (migration 073): an EAN-8/12/13 and
+ * the GTIN inside a GS1 DataMatrix become the same "gs1:<14 digits>", so a
+ * box's linear EAN and its DataMatrix find the same article; HIBC → "hibc:…".
+ * null = not a code.
+ */
+export function codeKey(text: string): string | null {
+  const scan = parseUdi(text);
+  if (scan) return scan.codeType === 'gs1' ? `gs1:${scan.productCode.padStart(14, '0')}` : scanCodeOf(scan);
+  const digits = text.replace(/\s/g, '');
+  return /^\d{8,14}$/.test(digits) ? `gs1:${digits.padStart(14, '0')}` : null;
+}
+
+/** Every code an article answers to (EAN, scan code, UDI-DI, extra codes), normalised. */
+export function articleKeys(a: Pick<Article, 'ean' | 'scanCode' | 'codeType' | 'productCode' | 'codes'>): string[] {
+  const keys = a.codes.map((c) => c.code);
+  if (a.ean) keys.push(`gs1:${a.ean.padStart(14, '0')}`);
+  if (a.scanCode) keys.push(a.scanCode.startsWith('gs1:') ? `gs1:${a.scanCode.slice(4).padStart(14, '0')}` : a.scanCode);
+  if (a.codeType && a.productCode) keys.push(a.codeType === 'gs1' ? `gs1:${a.productCode.padStart(14, '0')}` : `${a.codeType}:${a.productCode}`);
+  return keys;
+}
+
+/** The article (kept by quantity, unless `packaged`) a code belongs to. */
+export function findArticleByCode(articles: Article[], text: string, packaged = false): Article | null {
+  const key = codeKey(text);
+  if (!key) return null;
+  return articles.find((a) => (packaged || !a.productCode) && !a.archived && articleKeys(a).includes(key)) ?? null;
+}
+
+/** Adds another barcode to an article kept by quantity (another producer — migration 073). */
+export async function addArticleCode(practiceId: string | null, articleId: string, text: string): Promise<{ error?: string }> {
+  if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+  const code = codeKey(text);
+  if (!code) return { error: 'Kode ni mogoče prebrati — skenirajte črtno kodo (EAN, GS1 ali HIBC).' };
+  const { error } = await supabase.from('article_codes').insert({ practice_id: practiceId, article_id: articleId, code });
+  if (!error) return {};
+  return { error: error.message.includes('article_codes_code_idx') ? 'To kodo že ima drug artikel.' : error.message };
+}
+
+export async function removeArticleCode(id: string): Promise<{ error?: string }> {
+  const { error } = await supabase.from('article_codes').delete().eq('id', id);
+  return error ? { error: error.message } : {};
+}
+
+/** A packaged article that never had a package → kept by quantity (its code is kept). */
+export async function articleToQuantity(articleId: string): Promise<{ error?: string }> {
+  const { error } = await supabase.rpc('article_to_quantity', { p_article_id: articleId });
+  return error ? { error: error.message } : {};
+}
 
 /** "12,50" / "12.5" / "1 200" → number; null = empty or invalid. */
 export function parseDecimal(text: string): number | null {
@@ -174,6 +234,10 @@ export interface Article {
   codeType: UdiCodeType | null;
   /** UDI-DI: an article with one is kept in packages (LOT, expiry, SN). */
   productCode: string | null;
+  /** An HIBC / GS1 code of an article kept by quantity (gloves, wipes …), "hibc:H9714731160" (migration 072). */
+  scanCode: string | null;
+  /** Extra codes (other producers of the same article, migration 073), normalised like codeKey(). */
+  codes: { id: string; code: string }[];
   salePrice: number | null;
   vatRate: number;
   forSale: boolean;
@@ -187,7 +251,7 @@ export interface Article {
 }
 
 const ARTICLE_COLUMNS =
-  'id, issuer_id, sku, name, unit, ean, code_type, product_code, sale_price, vat_rate, for_sale, consumable, track_mdr, single_use, min_stock, location, last_purchase_price, archived_at';
+  'id, issuer_id, sku, name, unit, ean, code_type, product_code, scan_code, sale_price, vat_rate, for_sale, consumable, track_mdr, single_use, min_stock, location, last_purchase_price, archived_at, article_codes(id, code)';
 
 type Row = Record<string, unknown>;
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -202,6 +266,8 @@ function toArticle(r: Row): Article {
     ean: (r.ean as string | null) ?? null,
     codeType: (r.code_type as UdiCodeType | null) ?? null,
     productCode: (r.product_code as string | null) ?? null,
+    scanCode: (r.scan_code as string | null) ?? null,
+    codes: ((r.article_codes as { id: string; code: string }[] | null) ?? []).map((c) => ({ id: c.id, code: c.code })),
     salePrice: num(r.sale_price),
     vatRate: Number(r.vat_rate ?? 0),
     forSale: !!r.for_sale,
@@ -220,6 +286,7 @@ export interface ArticleFields {
   name?: string;
   unit?: string;
   ean?: string | null;
+  scanCode?: string | null;
   salePrice?: number | null;
   vatRate?: number;
   forSale?: boolean;
@@ -237,6 +304,7 @@ function articlePatch(f: ArticleFields): Row {
   if (f.name !== undefined) p.name = f.name.trim();
   if (f.unit !== undefined) p.unit = f.unit.trim() || 'kos';
   if (f.ean !== undefined) p.ean = f.ean?.trim() || null;
+  if (f.scanCode !== undefined) p.scan_code = f.scanCode?.trim() || null;
   if (f.salePrice !== undefined) p.sale_price = f.salePrice;
   if (f.vatRate !== undefined) p.vat_rate = f.vatRate;
   if (f.forSale !== undefined) p.for_sale = f.forSale;
@@ -253,6 +321,7 @@ function articlePatch(f: ArticleFields): Row {
 export function warehouseError(message: string): string {
   if (message.includes('material_products_sku_idx')) return 'Artikel s to šifro že obstaja.';
   if (message.includes('material_products_ean_idx')) return 'Artikel s to kodo EAN že obstaja.';
+  if (message.includes('material_products_scan_code_idx')) return 'Artikel s to kodo že obstaja.';
   if (message.includes('material_products_ean') || message.includes('ean_check')) return 'Koda EAN mora imeti 8–14 števk.';
   if (message.includes('material_products_practice_id_code_type_product_code_key'))
     return 'Ta koda UDI je že pri drugem artiklu (morda pri drugem izdajatelju).';
@@ -589,12 +658,31 @@ export function useWarehouses() {
 
 // ---------------------------------------------------------------- Documents
 
-export type StockDocumentKind = 'receipt' | 'opening';
+export type StockDocumentKind = 'receipt' | 'opening' | 'writeoff' | 'return' | 'issue';
+/** Documents that take stock out (migration 071). */
+export type OutflowKind = 'writeoff' | 'return' | 'issue';
+export const OUTFLOW_KINDS: OutflowKind[] = ['writeoff', 'return', 'issue'];
+export function isOutflow(kind: StockDocumentKind): kind is OutflowKind {
+  return kind === 'writeoff' || kind === 'return' || kind === 'issue';
+}
+
+export type WriteoffReason = 'damaged' | 'expired' | 'lost' | 'sample' | 'own_use' | 'other';
+export const WRITEOFF_REASON_LABELS: Record<WriteoffReason, string> = {
+  damaged: 'Poškodovano',
+  expired: 'Pretečen rok uporabe',
+  lost: 'Izgubljeno / manjko',
+  sample: 'Vzorec / darilo',
+  own_use: 'Lastna raba',
+  other: 'Drugo',
+};
 export type StockDocumentStatus = 'draft' | 'posted' | 'cancelled';
 
 export const DOCUMENT_KIND_LABELS: Record<StockDocumentKind, string> = {
   receipt: 'Prevzem',
   opening: 'Začetno stanje',
+  writeoff: 'Odpis',
+  return: 'Vračilo dobavitelju',
+  issue: 'Poraba',
 };
 
 export interface StockDocument {
@@ -611,6 +699,10 @@ export interface StockDocument {
   supplierDocDate: string | null;
   deliveryNoteNumber: string | null;
   note: string | null;
+  /** Odpis: why (migration 071). */
+  reason: WriteoffReason | null;
+  /** Poraba: the ordinacija the material went to (migration 071). */
+  roomId: string | null;
   discountPercent: number;
   extraCosts: number;
   extraCostsVatRate: number;
@@ -642,6 +734,8 @@ export interface DocumentLine {
   expiryDate: string | null;
   productionDate: string | null;
   rawCode: string | null;
+  /** Odpis / Vračilo of a packaged article: the exact package (migration 071). */
+  itemId: string | null;
   /** The net value as typed (migration 069); null = from price × quantity − discount. */
   netAmount: number | null;
   /** Set once posted. */
@@ -651,7 +745,7 @@ export interface DocumentLine {
 }
 
 const DOCUMENT_COLUMNS =
-  'id, issuer_id, warehouse_id, kind, status, number, doc_date, supplier_id, supplier_doc_number, supplier_doc_date, delivery_note_number, doc_discount_percent, extra_costs, extra_costs_vat_rate, vat_adjustment, invoice_total, note, total_net, total_vat, total_cost, total_extra, total_extra_vat, created_at, created_by_name, posted_at, posted_by_name, cancelled_at, cancelled_by_name, suppliers(name)';
+  'id, issuer_id, warehouse_id, kind, status, number, doc_date, supplier_id, supplier_doc_number, supplier_doc_date, delivery_note_number, doc_discount_percent, extra_costs, extra_costs_vat_rate, vat_adjustment, invoice_total, note, reason, room_id, total_net, total_vat, total_cost, total_extra, total_extra_vat, created_at, created_by_name, posted_at, posted_by_name, cancelled_at, cancelled_by_name, suppliers(name)';
 
 function toDocument(r: Row): StockDocument {
   return {
@@ -668,6 +762,8 @@ function toDocument(r: Row): StockDocument {
     supplierDocDate: (r.supplier_doc_date as string | null) ?? null,
     deliveryNoteNumber: (r.delivery_note_number as string | null) ?? null,
     note: (r.note as string | null) ?? null,
+    reason: (r.reason as WriteoffReason | null) ?? null,
+    roomId: (r.room_id as string | null) ?? null,
     discountPercent: Number(r.doc_discount_percent ?? 0),
     extraCosts: Number(r.extra_costs ?? 0),
     extraCostsVatRate: Number(r.extra_costs_vat_rate ?? 22),
@@ -688,7 +784,7 @@ function toDocument(r: Row): StockDocument {
 }
 
 const LINE_COLUMNS =
-  'id, position, article_id, quantity, unit_price, discount_percent, vat_rate, lot, serial, expiry_date, production_date, raw_code, net_amount, line_net, line_vat, line_cost';
+  'id, position, article_id, quantity, unit_price, discount_percent, vat_rate, lot, serial, expiry_date, production_date, raw_code, item_id, net_amount, line_net, line_vat, line_cost';
 
 function toLine(r: Row): DocumentLine {
   return {
@@ -703,6 +799,7 @@ function toLine(r: Row): DocumentLine {
     expiryDate: (r.expiry_date as string | null) ?? null,
     productionDate: (r.production_date as string | null) ?? null,
     rawCode: (r.raw_code as string | null) ?? null,
+    itemId: (r.item_id as string | null) ?? null,
     netAmount: num(r.net_amount),
     lineNet: num(r.line_net),
     lineVat: num(r.line_vat),
@@ -762,6 +859,15 @@ export async function loadStockDocument(id: string): Promise<{
 }
 
 export async function createReceipt(practiceId: string | null, issuerId: string, warehouseId: string): Promise<{ id?: string; error?: string }> {
+  return createStockDocument(practiceId, issuerId, warehouseId, 'receipt');
+}
+
+export async function createStockDocument(
+  practiceId: string | null,
+  issuerId: string,
+  warehouseId: string,
+  kind: 'receipt' | OutflowKind,
+): Promise<{ id?: string; error?: string }> {
   if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
   const { data, error } = await supabase
     .from('stock_documents')
@@ -769,7 +875,7 @@ export async function createReceipt(practiceId: string | null, issuerId: string,
       practice_id: practiceId,
       issuer_id: issuerId,
       warehouse_id: warehouseId,
-      kind: 'receipt',
+      kind,
     })
     .select('id')
     .single();
@@ -789,6 +895,9 @@ export interface DraftHeader {
   extraCostsVatRate: number;
   vatAdjustment: number;
   invoiceTotal: number | null;
+  /** Outflow documents only (migration 071); left out = unchanged. */
+  reason?: WriteoffReason | null;
+  roomId?: string | null;
 }
 
 /** Saves a draft: header, then the lines (new ones first, then the old removed). */
@@ -808,6 +917,8 @@ export async function saveStockDraft(id: string, header: DraftHeader, lines: Doc
       extra_costs_vat_rate: header.extraCostsVatRate,
       vat_adjustment: header.vatAdjustment,
       invoice_total: header.invoiceTotal,
+      ...(header.reason !== undefined ? { reason: header.reason } : {}),
+      ...(header.roomId !== undefined ? { room_id: header.roomId } : {}),
     })
     .eq('id', id);
   if (headerError) return { error: headerError.message };
@@ -828,6 +939,7 @@ export async function saveStockDraft(id: string, header: DraftHeader, lines: Doc
         expiry_date: l.expiryDate || null,
         production_date: l.productionDate || null,
         raw_code: l.rawCode,
+        ...(l.itemId ? { item_id: l.itemId } : {}),
         net_amount: l.netAmount,
       })),
     );
@@ -937,7 +1049,17 @@ export function useStockReport(issuerId: string | null, warehouseId: string | nu
   return { rows, loading, error, reload };
 }
 
-export type MovementKind = 'receipt' | 'opening' | 'consumption' | 'writeoff' | 'back_to_stock' | 'cancel' | 'sale' | 'sale_return';
+export type MovementKind =
+  | 'receipt'
+  | 'opening'
+  | 'consumption'
+  | 'writeoff'
+  | 'back_to_stock'
+  | 'cancel'
+  | 'sale'
+  | 'sale_return'
+  | 'return'
+  | 'issue';
 
 export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
   receipt: 'Prevzem',
@@ -948,6 +1070,8 @@ export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
   cancel: 'Storno',
   sale: 'Prodaja (račun)',
   sale_return: 'Storno prodaje (dobropis)',
+  return: 'Vračilo dobavitelju',
+  issue: 'Poraba v ordinaciji',
 };
 
 export interface Movement {
@@ -1063,6 +1187,8 @@ export interface SaleArticle {
   name: string;
   sku: string | null;
   ean: string | null;
+  /** Every code it's found by — EAN, HIBC / GS1, extra codes (migrations 072–073), normalised. */
+  keys: string[];
   unit: string;
   /** Final price per unit, VAT included (like the price list); null = not set. */
   salePrice: number | null;
@@ -1086,7 +1212,7 @@ export function useSaleArticles(enabled = true) {
     void Promise.all([
       supabase
         .from('material_products')
-        .select('id, issuer_id, name, sku, ean, unit, sale_price, vat_rate')
+        .select('id, issuer_id, name, sku, ean, scan_code, unit, sale_price, vat_rate, article_codes(id, code)')
         .eq('for_sale', true)
         .is('archived_at', null)
         .is('product_code', null)
@@ -1107,6 +1233,13 @@ export function useSaleArticles(enabled = true) {
           name: r.name as string,
           sku: (r.sku as string | null) ?? null,
           ean: (r.ean as string | null) ?? null,
+          keys: articleKeys({
+            ean: (r.ean as string | null) ?? null,
+            scanCode: (r.scan_code as string | null) ?? null,
+            codeType: null,
+            productCode: null,
+            codes: (r.article_codes as { id: string; code: string }[] | null) ?? [],
+          }),
           unit: (r.unit as string | null) ?? 'kos',
           salePrice: num(r.sale_price),
           vatRate: Number(r.vat_rate ?? 0),
@@ -1122,4 +1255,35 @@ export function useSaleArticles(enabled = true) {
 
   const reload = useCallback(() => setVersion((v) => v + 1), []);
   return { articles, loading, reload };
+}
+
+// ---------------------------------------------------------------- Packages on outflow documents (migration 071)
+
+/** A package in stock that an Odpis / Vračilo can name. */
+export interface StockPackage {
+  id: string;
+  articleId: string;
+  lot: string | null;
+  serial: string | null;
+  expiryDate: string | null;
+}
+
+/** The packages of an article in stock in a warehouse, shortest expiry first. */
+export async function loadStockPackages(articleId: string, warehouseId: string): Promise<StockPackage[]> {
+  const { data } = await supabase
+    .from('material_items')
+    .select('id, product_id, lot, serial, expiry_date')
+    .eq('product_id', articleId)
+    .eq('warehouse_id', warehouseId)
+    .eq('status', 'in_stock')
+    .order('expiry_date', { ascending: true, nullsFirst: false })
+    .order('received_at')
+    .limit(500);
+  return ((data ?? []) as Row[]).map((r) => ({
+    id: r.id as string,
+    articleId: r.product_id as string,
+    lot: (r.lot as string | null) ?? null,
+    serial: (r.serial as string | null) ?? null,
+    expiryDate: (r.expiry_date as string | null) ?? null,
+  }));
 }

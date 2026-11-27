@@ -150,7 +150,10 @@ src/
                                 # products expandable per ordinacija) /
                                 # Sledljivost — see "Material stock and MDR"
     warehouse/                 # Skladišče page tabs — see "Skladišče" below
-      DocumentsTab.tsx         # Dokumenti: receipts list
+      DocumentsTab.tsx         # Dokumenti: all stock documents
+      OutflowEditor.tsx        # An Odpis / Vračilo / Poraba document (view,
+                                # storno); QuickOutflowDialog.tsx makes one
+                                # from Zaloga → "Odpiši"
       ReceiptEditor.tsx        # One Prevzem / Začetno stanje (scan, lines,
                                 # discount, extra costs, invoice check)
       StockTab.tsx             # Zaloga on a date + Dnevnik (ledger) dialog
@@ -574,7 +577,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`070_warehouse_sales.sql` — all confirmed run (016–019 are the
+`073_article_codes.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -596,10 +599,10 @@ consents (Soglasja)" — 059's signing tablets were removed again by 060; 061 tr
 predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
-and one bill → several invoices, see "Izdajatelji"; 068–070 Skladišče, see
+and one bill → several invoices, see "Izdajatelji"; 068–073 Skladišče, see
 "Skladišče"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(070 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(073 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3672,10 +3675,10 @@ https://claude.ai/artifact/5BWGb91jXFjvibVteAocjb
   movements, balances, numbering; no warehouse/article/receipt with another
   practice's issuer; no posting/cancelling another practice's document) —
   passed 2026-11-26 (127/127).
-- **Next phases** (plan page): 3. write-off / return documents for quantity
-  articles, room transfers if needed; 4. inventura (count, differences booked)
-  and statistics (bought / sold / margin); later: opening stock import from
-  Čebelica (CSV), material cost per service.
+- **Next phases** (plan page): 4. inventura (count, differences booked) and
+  statistics (bought / sold / margin); later: opening stock import from
+  Čebelica (CSV), material cost per service. Room transfers between
+  warehouses: not needed for now (Gregor).
 
 ### Skladišče phase 2 — sales on invoices
 
@@ -3716,6 +3719,64 @@ Dokumenti; stock may go below zero (warn, never block a sale); per-issuer
   from "+ Nov račun" still asks for a payer (as designed).
 - **Tenant isolation**: section 4z (another practice's article on own invoice,
   changing another practice's issuer) — passed 2026-11-26 (129/129).
+
+### Skladišče phase 3 — Odpis, Vračilo, Poraba; codes on quantity articles
+
+**Status: built (2026-11-26) — migrations 071–072 run, tenant isolation
+passed; the screens not yet confirmed on localhost by Gregor.** Gregor's
+choices: all three documents; packaged (UDI) articles by their exact
+package; everything leaves at the average price; no room transfers.
+
+- **Documents** (`stock_documents.kind` writeoff / return / issue, migration
+  071): **Odpis** with a reason (`reason`: poškodovano, pretečen rok,
+  izgubljeno, vzorec/darilo, lastna raba, drugo), **Vračilo dobavitelju**
+  (supplier, optional credit note no.), **Poraba** (`room_id` — quantity
+  articles only; a package is still taken into use by opening it). A packaged
+  article's line names its package (`stock_document_lines.item_id`, qty 1,
+  details copied); posting (`_post_stock_outflow()`, via
+  `post_stock_document()`) numbers it in the same sequence as receipts, takes
+  stock out at the average price — **never below zero**, unlike a sale —
+  and marks packages `discarded` / **`returned`** (new status: set only by
+  posting; a returned package can't be opened, used or discarded).
+  `cancel_stock_document()` returns the stock at the value it left with and
+  puts the packages back; cancelling a receipt drops draft outflow lines that
+  name its packages.
+- **Where (Gregor: "very complicated" → simplified):** Zaloga → **"Odpiši"**
+  on each row with stock today (`QuickOutflowDialog.tsx`): Odpis / Vračilo /
+  Poraba, quantity or the packages (shortest expiry first), reason / supplier
+  / ordinacija, one click creates + posts the document (a failed post deletes
+  the draft). A "+ Drug dokument" menu in Dokumenti was built and **removed
+  at Gregor's request**; Dokumenti lists them (filter "Odpisi, vračila,
+  poraba") and opens them read-only with Storniraj (`OutflowEditor.tsx`).
+  Dnevnik names supplier / ordinacija; Sledljivost's table is "Dobave in
+  vračila" (a returned LOT tagged "vrnjeno", negative quantity).
+- **Codes on quantity articles** (migration 072, Gregor: gloves, Metrex
+  wipes `+H97147311600B` — HIBC with product only, no LOT/expiry, not MDR, but
+  stock should be counted to order on time): `material_products.scan_code`
+  ("hibc:H97147311600" / "gs1:<GTIN>", `scanCodeOf()`), unique per practice
+  and never also another article's UDI-DI (trigger). `product_code` keeps
+  meaning "kept in packages". A new article from a scan offers **"Vodi se:
+  po paketih / po količini"** — product-only codes default to quantity.
+  Receipt, Odpis scan and the invoice picker find articles by it; Artikli has
+  a "koda HIBC / GS1" field (scan into it) and **"→ vodi po količini"**
+  (`article_to_quantity()`) for a packaged article that never had a package
+  or document. Ordering on time = Min. zaloga (red in Zaloga).
+- **Several codes per article** (migration 073, Gregor: the same gloves /
+  wipes come from several producers): `article_codes` — any number of extra
+  codes for an article kept by quantity, stored normalised like `codeKey()`:
+  an EAN and the GTIN in a GS1 DataMatrix both become `gs1:<14 digits>` (a
+  box's linear EAN and its DataMatrix find the same article), HIBC
+  `hibc:…`. One code = one article across EAN / scan code / UDI-DI / extra
+  codes (`_article_code_owner()`, triggers both ways). An unknown code at a
+  receipt first asks **"Je to artikel, ki ga že imate (drug proizvajalec)?"**
+  — picking one adds the code and the box counts on that article; Artikli
+  lists the extra codes (✕) with "+ koda drugega proizv.". Lookups:
+  `findArticleByCode()` / `articleKeys()` (receipt, Odpiši scan, invoice
+  picker). Packaged articles keep one code (their UDI).
+- **Tenant isolation**: sections 4aa (write-off from another practice's
+  warehouse / of its package) and 4ab (switching another practice's article)
+  — passed 2026-11-26 (131/131); 4ac (another practice's article codes) —
+  passed 2026-11-27.
 
 ### Chart printout (A4)
 
@@ -6140,7 +6201,16 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-26, later (Skladišče phase 2 — articles for sale on
+*Last updated: 2026-11-27 (several barcodes per article — other producers of
+the same consumable, EAN and DataMatrix GTIN treated as one — migration 073.
+See "Skladišče phase 3".)*
+
+*Previous entry: 2026-11-26, evening (Skladišče phase 3 — Odpis / Vračilo /
+Poraba from Zaloga → "Odpiši", packages by their exact package, returned
+status; HIBC / GS1 codes on articles kept by quantity — migrations 071–072.
+See "Skladišče phase 3".)*
+
+*Previous entry: 2026-11-26, later (Skladišče phase 2 — articles for sale on
 invoices with EAN scanning, stock out on issue and back on storno, negative
 stock allowed with a warning, "+ Prodaja", "Računi brez imena kupca" per
 issuer — migration 070. See "Skladišče phase 2".)*

@@ -234,7 +234,7 @@ export function MaterialsSection() {
           )}
           {hits && receipts.length > 0 && (
             <div className="flex flex-col gap-1">
-              <h3 className="text-sm font-semibold text-[var(--ink,#1c2624)]">Dobave ({receipts.length}) — od koga in kdaj je prišlo</h3>
+              <h3 className="text-sm font-semibold text-[var(--ink,#1c2624)]">Dobave in vračila ({receipts.length}) — od koga in kdaj je prišlo, kaj je šlo nazaj</h3>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -252,14 +252,19 @@ export function MaterialsSection() {
                   <tbody>
                     {receipts.map((r) => (
                       <tr key={r.lineId} className="border-b border-[var(--line,#ccd6d4)] text-[var(--ink,#1c2624)]">
-                        <td className="py-1.5 pr-3 font-mono">{r.supply.receiptNumber}</td>
+                        <td className="py-1.5 pr-3 font-mono">
+                          {r.supply.receiptNumber}
+                          {r.returned && (
+                            <span className="ml-1.5 rounded bg-[#fff6e0] px-1 py-0.5 font-sans text-[10px] font-semibold text-[#7a4f00]">vrnjeno</span>
+                          )}
+                        </td>
                         <td className="py-1.5 pr-3 whitespace-nowrap">{formatDateSl(r.supply.receiptDate)}</td>
                         <td className="py-1.5 pr-3">{r.supply.supplierName ?? '—'}</td>
                         <td className="py-1.5 pr-3">{[r.supply.supplierInvoice, r.supply.deliveryNote].filter(Boolean).join(' / ') || '—'}</td>
                         <td className="py-1.5 pr-3">{r.productName}</td>
                         <td className="py-1.5 pr-3 font-mono">{r.lot ?? '—'}</td>
                         <td className="py-1.5 pr-3 whitespace-nowrap">{formatDateSl(r.expiryDate)}</td>
-                        <td className="py-1.5 pr-3 text-right tabular-nums">{r.quantity}</td>
+                        <td className="py-1.5 pr-3 text-right tabular-nums">{r.returned ? `−${r.quantity}` : r.quantity}</td>
                       </tr>
                     ))}
                   </tbody>

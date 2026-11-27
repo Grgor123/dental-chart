@@ -17,6 +17,7 @@ import {
   todayLjubljana,
 } from '../../hooks/useWarehouse';
 import { FIELD_INPUT, Notice, SECONDARY_BUTTON } from './parts';
+import { QuickOutflowDialog } from './QuickOutflowDialog';
 
 // Skladišče → Zaloga (migration 068): stock of one issuer on a chosen date —
 // per article: received, issued, on hand, average purchase price and value;
@@ -32,6 +33,9 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
   const [onlyInStock, setOnlyInStock] = useState(true);
   const [filter, setFilter] = useState('');
   const [ledgerFor, setLedgerFor] = useState<Article | null>(null);
+  // "Odpiši" (Odpis / Vračilo / Poraba in one step, migration 071).
+  const [outflowFor, setOutflowFor] = useState<Article | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const report = useStockReport(issuer.id, warehouseId, date);
   const warehouses = warehousesHook.warehouses.filter((w) => w.issuerId === issuer.id);
 
@@ -96,6 +100,7 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
         </button>
       </div>
       {report.error && <Notice error>{report.error}</Notice>}
+      {done && <Notice>{done}</Notice>}
       {isToday && missing.length > 0 && (
         <div className="rounded border border-[#d99a00] bg-[#fff6e0] px-3 py-2 text-xs text-[#7a4f00]">
           Ni na zalogi, čeprav ima minimalno zalogo: {missing.map((a) => a.name).join(', ')}.
@@ -158,7 +163,20 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
                     </td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{r.quantity > 0 ? formatNumber(r.value / r.quantity) : '—'}</td>
                     <td className="py-1.5 pr-3 text-right tabular-nums">{formatNumber(r.value)}</td>
-                    <td className="py-1.5 text-right">
+                    <td className="py-1.5 text-right whitespace-nowrap">
+                      {isToday && r.quantity > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDone(null);
+                            setOutflowFor(r.article);
+                          }}
+                          title="Odpis, vračilo dobavitelju ali poraba v ordinaciji"
+                          className={`${SECONDARY_BUTTON} mr-1.5 text-xs`}
+                        >
+                          Odpiši
+                        </button>
+                      )}
                       <button type="button" onClick={() => setLedgerFor(r.article)} className={`${SECONDARY_BUTTON} text-xs`}>
                         Dnevnik
                       </button>
@@ -185,6 +203,20 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
         {issuer.details.vatPayer ? '' : 'Izdajatelj ni zavezanec za DDV, zato je DDV dobavitelja del nabavne vrednosti.'}
       </p>
 
+      {outflowFor && (
+        <QuickOutflowDialog
+          article={outflowFor}
+          issuer={issuer}
+          warehouses={warehouses.filter((w) => !w.archived)}
+          defaultWarehouseId={warehouseId}
+          onClose={() => setOutflowFor(null)}
+          onDone={(text) => {
+            setOutflowFor(null);
+            setDone(text);
+            report.reload();
+          }}
+        />
+      )}
       {ledgerFor && <LedgerDialog article={ledgerFor} warehouseId={warehouseId} onClose={() => setLedgerFor(null)} />}
     </div>
   );
@@ -214,9 +246,9 @@ function LedgerDialog({ article, warehouseId, onClose }: { article: Article; war
   }, [article.id, article.productCode, warehouseId]);
 
   function describe(m: Movement): string {
-    if (m.kind === 'receipt' || m.kind === 'cancel') return m.supplierName ?? '';
+    if (m.kind === 'receipt' || m.kind === 'cancel' || m.kind === 'return') return m.supplierName ?? '';
     if (m.kind === 'sale' || m.kind === 'sale_return') return 'kupec (račun)';
-    if (m.kind === 'consumption' && m.roomId) return rooms.find((r) => r.id === m.roomId)?.name ?? '';
+    if ((m.kind === 'consumption' || m.kind === 'issue') && m.roomId) return rooms.find((r) => r.id === m.roomId)?.name ?? '';
     return '';
   }
 
