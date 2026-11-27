@@ -3722,8 +3722,8 @@ Dokumenti; stock may go below zero (warn, never block a sale); per-issuer
 
 ### Skladišče phase 3 — Odpis, Vračilo, Poraba; codes on quantity articles
 
-**Status: built (2026-11-26) — migrations 071–072 run, tenant isolation
-passed; the screens not yet confirmed on localhost by Gregor.** Gregor's
+**Status: built and tested by Gregor on localhost (2026-11-27)** — migrations
+071–073 run, tenant isolation passed. Gregor's
 choices: all three documents; packaged (UDI) articles by their exact
 package; everything leaves at the average price; no room transfers.
 
