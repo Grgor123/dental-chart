@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { articleCodeList, type Article } from '../../hooks/useWarehouse';
 
 // Small pieces shared by the Skladišče tabs (migration 068).
 
@@ -65,4 +66,16 @@ export function CommitInput({
 
 export function Notice({ error, children }: { error?: boolean; children: ReactNode }) {
   return <p className={`text-xs ${error ? 'text-[var(--danger,#b3261e)]' : 'text-[var(--accent,#2e6e62)]'}`}>{children}</p>;
+}
+
+/** An article's identification codes: the EAN, else its HIBC / GS1 or UDI code; "+N" for more (hover lists all). */
+export function ArticleCode({ article }: { article: Article }) {
+  const all = articleCodeList(article);
+  if (!all.length) return <span className="text-[var(--muted,#6f7c79)]">—</span>;
+  return (
+    <span className="whitespace-nowrap font-mono text-xs text-[var(--ink-soft,#45524f)]" title={all.join('\n')}>
+      {all[0]}
+      {all.length > 1 && <span className="ml-1 font-sans text-[10px] text-[var(--accent,#2e6e62)]">+{all.length - 1}</span>}
+    </span>
+  );
 }

@@ -851,6 +851,23 @@ async function main() {
     check("account 2 cannot read account 1's article codes", !leakedCodes || leakedCodes.length === 0, `${leakedCodes?.length ?? 0} row(s) visible`);
   }
 
+  // 4ad. Inventura (074_inventory_count.sql) — account 2 can't read account
+  // 1's count lines or count into account 1's warehouse.
+  if (account1PracticeId) {
+    const { data: leakedCounts } = await client2.from('stock_count_lines').select('id').eq('practice_id', account1PracticeId).limit(5);
+    check("account 2 cannot read account 1's count lines", !leakedCounts || leakedCounts.length === 0, `${leakedCounts?.length ?? 0} row(s) visible`);
+    const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    const { data: account1Warehouse } = await client1.from('warehouses').select('id, issuer_id').limit(1).maybeSingle();
+    if (account1Warehouse) {
+      const { data: spoofCount, error: spoofCountError } = await client2
+        .from('stock_documents')
+        .insert({ practice_id: account2Practice?.practice_id, issuer_id: account1Warehouse.issuer_id, warehouse_id: account1Warehouse.id, kind: 'inventory' })
+        .select('id');
+      check("account 2 cannot start a count in account 1's warehouse", !!spoofCountError, spoofCountError ? spoofCountError.message : `insert unexpectedly succeeded (${spoofCount?.length ?? 0})`);
+      if (spoofCount?.length) await client2.from('stock_documents').delete().eq('id', spoofCount[0].id);
+    }
+  }
+
   // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
   // article on its own invoice (that would move account 1's stock on issue),
   // and can't switch account 1's issuer to "no buyer name".

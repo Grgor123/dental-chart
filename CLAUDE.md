@@ -151,6 +151,10 @@ src/
                                 # Sledljivost — see "Material stock and MDR"
     warehouse/                 # Skladišče page tabs — see "Skladišče" below
       DocumentsTab.tsx         # Dokumenti: all stock documents
+      InventoryTab.tsx         # Inventura: counts list (+ CountEditor.tsx,
+                                # the count sheet)
+      StatisticsTab.tsx        # Statistika: sales/margin, consumption,
+                                # turnover (CSV export)
       OutflowEditor.tsx        # An Odpis / Vračilo / Poraba document (view,
                                 # storno); QuickOutflowDialog.tsx makes one
                                 # from Zaloga → "Odpiši"
@@ -577,7 +581,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`073_article_codes.sql` — all confirmed run (016–019 are the
+`074_inventory_count.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -599,10 +603,10 @@ consents (Soglasja)" — 059's signing tablets were removed again by 060; 061 tr
 predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
-and one bill → several invoices, see "Izdajatelji"; 068–073 Skladišče, see
+and one bill → several invoices, see "Izdajatelji"; 068–074 Skladišče, see
 "Skladišče"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(073 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(074 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3675,10 +3679,10 @@ https://claude.ai/artifact/5BWGb91jXFjvibVteAocjb
   movements, balances, numbering; no warehouse/article/receipt with another
   practice's issuer; no posting/cancelling another practice's document) —
   passed 2026-11-26 (127/127).
-- **Next phases** (plan page): 4. inventura (count, differences booked) and
-  statistics (bought / sold / margin); later: opening stock import from
-  Čebelica (CSV), material cost per service. Room transfers between
-  warehouses: not needed for now (Gregor).
+- **Next phases** (plan page): 4. inventura and statistics — built, see
+  "Skladišče phase 4"; later: opening stock import from Čebelica (CSV),
+  material cost per service. Room transfers between warehouses: not needed
+  for now (Gregor).
 
 ### Skladišče phase 2 — sales on invoices
 
@@ -3776,7 +3780,47 @@ package; everything leaves at the average price; no room transfers.
 - **Tenant isolation**: sections 4aa (write-off from another practice's
   warehouse / of its package) and 4ab (switching another practice's article)
   — passed 2026-11-26 (131/131); 4ac (another practice's article codes) —
-  passed 2026-11-27.
+  passed 2026-11-27 (with 4ad: 136/136).
+
+### Skladišče phase 4 — Inventura and Statistika
+
+**Status: built and tested by Gregor on localhost (2026-11-27)** — migration
+074 run, tenant isolation passed (136/136). Gregor's
+choices: a count sheet in the app; UDI packages counted by scanning /
+ticking each one; statistics = sales and margin, consumption and
+write-offs, turnover / slow movers (not purchases per supplier); CSV export.
+
+- **Inventura** (tab, `InventoryTab.tsx` + `CountEditor.tsx`; a stock
+  document of kind `inventory`, also listed in Dokumenti): the warehouse's
+  articles with stock, "Po evidenci", a field "Prešteto" (empty = not
+  counted — **only counted articles change**), each scan +1; packaged
+  articles by scanning / ticking their packages ("nobenega ni" = none found).
+  Difference and its value live, "Prešteto N od M". **Natisni popisni list**
+  (A4, blind — no expected quantities; packages with LOT and a tick box).
+  Saved half-done ("Nadaljuj inventuro v teku"). What was counted:
+  `stock_count_lines` (article row with `counted`, or a found package row
+  with `item_id`); `_post_stock_count()` (via `post_stock_document()`) books
+  each difference as movement `inventory` at the average price (a surplus
+  of an article without stock at its last purchase price) and discards
+  packages not found ("manjko"), filling expected / difference / value.
+  Storniraj reverses every movement at its value and puts packages back.
+- **Statistika** (tab, `StatisticsTab.tsx`, `loadStockStatistics()`), per
+  issuer and period (Ta mesec / Prejšnji / Letos / Lani / own dates), from
+  the ledger without cancelled documents' movements:
+  **Prodaja in marža** (sold qty, revenue without VAT from issued invoices'
+  article lines — credit notes subtract — purchase value, margin € / %);
+  **Poraba in odpisi** (per ordinacija; write-offs by reason incl. returns,
+  "Zavrženo (Materiali)", inventory shortage / surplus; per article);
+  **Obračanje zaloge** (on hand, use per month from the last 90 days, days
+  left — orange under 30 — last use, filter "brez porabe 3 / 6 / 12
+  mesecev"). Each "Izvozi v Excel (CSV)" (`toCsv()`: semicolons, decimal
+  commas, BOM).
+- **Koda column** (Gregor): next to Artikel in Zaloga, Inventura (also the
+  printout), Statistika and the CSVs — the EAN, else HIBC / GS1 or UDI-DI,
+  "+N" with all codes on hover (`ArticleCode` in `parts.tsx`,
+  `articleCodeList()`); Zaloga / Inventura search by code too.
+- **Tenant isolation**: section 4ad (another practice's count lines, a count
+  in its warehouse) — passed 2026-11-27 (136/136).
 
 ### Chart printout (A4)
 
@@ -6201,7 +6245,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-27 (several barcodes per article — other producers of
+*Last updated: 2026-11-27, later (Skladišče phase 4 — Inventura with a count
+sheet and package scanning, Statistika: sales and margin, consumption and
+write-offs, turnover, CSV export; Koda column — migration 074. See
+"Skladišče phase 4".)*
+
+*Previous entry: 2026-11-27 (several barcodes per article — other producers of
 the same consumable, EAN and DataMatrix GTIN treated as one — migration 073.
 See "Skladišče phase 3".)*
 

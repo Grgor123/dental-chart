@@ -3,6 +3,7 @@ import { useAppNav } from '../../contexts/AppNavContext';
 import { SaleButton } from '../invoices/SaleButton';
 import { useRooms } from '../../hooks/useRooms';
 import { OutflowEditor } from './OutflowEditor';
+import { CountEditor } from './CountEditor';
 import type { Issuer } from '../../hooks/useIssuers';
 import {
   DOCUMENT_KIND_LABELS,
@@ -52,6 +53,20 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
   }
 
   const openDoc = openId ? docs.documents.find((d) => d.id === openId) : null;
+  if (openId && openDoc && openDoc.kind === 'inventory') {
+    return (
+      <CountEditor
+        documentId={openId}
+        newWarehouseId={openDoc.warehouseId}
+        issuer={issuer}
+        warehouses={warehouses}
+        onClose={() => {
+          setOpenId(null);
+          docs.reload();
+        }}
+      />
+    );
+  }
   if (openId && openDoc && isOutflow(openDoc.kind)) {
     return (
       <OutflowEditor

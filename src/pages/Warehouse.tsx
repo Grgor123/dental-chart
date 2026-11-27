@@ -6,6 +6,8 @@ import { useAppNav } from '../contexts/AppNavContext';
 import { issuerLabel, useIssuers } from '../hooks/useIssuers';
 import { DocumentsTab } from '../components/warehouse/DocumentsTab';
 import { StockTab } from '../components/warehouse/StockTab';
+import { InventoryTab } from '../components/warehouse/InventoryTab';
+import { StatisticsTab } from '../components/warehouse/StatisticsTab';
 import { ArticlesTab } from '../components/warehouse/ArticlesTab';
 import { SuppliersTab } from '../components/warehouse/SuppliersTab';
 import { WarehousesTab } from '../components/warehouse/WarehousesTab';
@@ -30,6 +32,8 @@ interface WarehouseProps {
 const TABS = [
   { key: 'dokumenti', label: 'Dokumenti' },
   { key: 'zaloga', label: 'Zaloga' },
+  { key: 'inventura', label: 'Inventura' },
+  { key: 'statistika', label: 'Statistika' },
   { key: 'artikli', label: 'Artikli' },
   { key: 'dobavitelji', label: 'Dobavitelji' },
   { key: 'skladisca', label: 'Skladišča' },
@@ -121,6 +125,8 @@ export function Warehouse(props: WarehouseProps) {
               >
                 {tab === 'dokumenti' && <DocumentsTab key={issuer.id} issuer={issuer} />}
                 {tab === 'zaloga' && <StockTab key={issuer.id} issuer={issuer} />}
+                {tab === 'inventura' && <InventoryTab key={issuer.id} issuer={issuer} />}
+                {tab === 'statistika' && <StatisticsTab key={issuer.id} issuer={issuer} />}
                 {tab === 'artikli' && <ArticlesTab key={issuer.id} issuer={issuer} />}
                 {tab === 'dobavitelji' && <SuppliersTab />}
                 {tab === 'skladisca' && <WarehousesTab key={issuer.id} issuer={issuer} />}

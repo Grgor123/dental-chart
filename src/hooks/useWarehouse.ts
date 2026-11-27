@@ -36,6 +36,16 @@ export function codeKey(text: string): string | null {
   return /^\d{8,14}$/.test(digits) ? `gs1:${digits.padStart(14, '0')}` : null;
 }
 
+/** An article's codes for display: EAN first, then HIBC / GS1 or UDI-DI, then the extra codes. */
+export function articleCodeList(a: Pick<Article, 'ean' | 'scanCode' | 'productCode' | 'codes'>): string[] {
+  const list: string[] = [];
+  if (a.ean) list.push(a.ean);
+  if (a.scanCode) list.push(scanCodeLabel(a.scanCode));
+  if (a.productCode) list.push(a.productCode);
+  for (const c of a.codes) list.push(scanCodeLabel(c.code));
+  return [...new Set(list)];
+}
+
 /** Every code an article answers to (EAN, scan code, UDI-DI, extra codes), normalised. */
 export function articleKeys(a: Pick<Article, 'ean' | 'scanCode' | 'codeType' | 'productCode' | 'codes'>): string[] {
   const keys = a.codes.map((c) => c.code);
@@ -658,7 +668,7 @@ export function useWarehouses() {
 
 // ---------------------------------------------------------------- Documents
 
-export type StockDocumentKind = 'receipt' | 'opening' | 'writeoff' | 'return' | 'issue';
+export type StockDocumentKind = 'receipt' | 'opening' | 'writeoff' | 'return' | 'issue' | 'inventory';
 /** Documents that take stock out (migration 071). */
 export type OutflowKind = 'writeoff' | 'return' | 'issue';
 export const OUTFLOW_KINDS: OutflowKind[] = ['writeoff', 'return', 'issue'];
@@ -683,6 +693,7 @@ export const DOCUMENT_KIND_LABELS: Record<StockDocumentKind, string> = {
   writeoff: 'Odpis',
   return: 'Vračilo dobavitelju',
   issue: 'Poraba',
+  inventory: 'Inventura',
 };
 
 export interface StockDocument {
@@ -866,7 +877,7 @@ export async function createStockDocument(
   practiceId: string | null,
   issuerId: string,
   warehouseId: string,
-  kind: 'receipt' | OutflowKind,
+  kind: 'receipt' | OutflowKind | 'inventory',
 ): Promise<{ id?: string; error?: string }> {
   if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
   const { data, error } = await supabase
@@ -1059,7 +1070,8 @@ export type MovementKind =
   | 'sale'
   | 'sale_return'
   | 'return'
-  | 'issue';
+  | 'issue'
+  | 'inventory';
 
 export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
   receipt: 'Prevzem',
@@ -1072,6 +1084,7 @@ export const MOVEMENT_KIND_LABELS: Record<MovementKind, string> = {
   sale_return: 'Storno prodaje (dobropis)',
   return: 'Vračilo dobavitelju',
   issue: 'Poraba v ordinaciji',
+  inventory: 'Inventura (razlika)',
 };
 
 export interface Movement {
@@ -1286,4 +1299,186 @@ export async function loadStockPackages(articleId: string, warehouseId: string):
     serial: (r.serial as string | null) ?? null,
     expiryDate: (r.expiry_date as string | null) ?? null,
   }));
+}
+
+// ---------------------------------------------------------------- Inventura (migration 074)
+
+/** One counted article (item_id null) or one package found (item_id set). */
+export interface CountLine {
+  articleId: string;
+  itemId: string | null;
+  /** Article rows: what was counted. */
+  counted: number | null;
+  /** Set when the count is confirmed. */
+  expected: number | null;
+  difference: number | null;
+  value: number | null;
+}
+
+export async function loadCountLines(documentId: string): Promise<CountLine[]> {
+  const { data } = await supabase
+    .from('stock_count_lines')
+    .select('article_id, item_id, counted, expected, difference, value')
+    .eq('document_id', documentId)
+    .limit(10000);
+  return ((data ?? []) as Row[]).map((r) => ({
+    articleId: r.article_id as string,
+    itemId: (r.item_id as string | null) ?? null,
+    counted: num(r.counted),
+    expected: num(r.expected),
+    difference: num(r.difference),
+    value: num(r.value),
+  }));
+}
+
+/** Saves a count: header, then the counted rows (new first, then the old removed). */
+export async function saveCountDraft(
+  id: string,
+  header: { warehouseId: string; docDate: string; note: string },
+  lines: { articleId: string; itemId: string | null; counted: number | null }[],
+): Promise<{ error?: string }> {
+  const { error: headerError } = await supabase
+    .from('stock_documents')
+    .update({ warehouse_id: header.warehouseId, doc_date: header.docDate, note: header.note.trim() || null })
+    .eq('id', id);
+  if (headerError) return { error: headerError.message };
+  const { data: old, error: oldError } = await supabase.from('stock_count_lines').select('id').eq('document_id', id);
+  if (oldError) return { error: oldError.message };
+  const oldIds = (old ?? []).map((r) => r.id as string);
+  // The unique indexes forbid two rows for one article / package: old ones go first.
+  if (oldIds.length) {
+    const { error: deleteError } = await supabase.from('stock_count_lines').delete().in('id', oldIds);
+    if (deleteError) return { error: deleteError.message };
+  }
+  if (lines.length) {
+    const { error: insertError } = await supabase
+      .from('stock_count_lines')
+      .insert(lines.map((l) => ({ document_id: id, article_id: l.articleId, item_id: l.itemId, counted: l.itemId ? null : l.counted })));
+    if (insertError) return { error: insertError.message };
+  }
+  return {};
+}
+
+/** Packages in stock in a warehouse, per article (for counting). */
+export async function loadWarehousePackages(warehouseId: string): Promise<Map<string, StockPackage[]>> {
+  const { data } = await supabase
+    .from('material_items')
+    .select('id, product_id, lot, serial, expiry_date')
+    .eq('warehouse_id', warehouseId)
+    .eq('status', 'in_stock')
+    .order('expiry_date', { ascending: true, nullsFirst: false })
+    .limit(10000);
+  const map = new Map<string, StockPackage[]>();
+  for (const r of (data ?? []) as Row[]) {
+    const p: StockPackage = {
+      id: r.id as string,
+      articleId: r.product_id as string,
+      lot: (r.lot as string | null) ?? null,
+      serial: (r.serial as string | null) ?? null,
+      expiryDate: (r.expiry_date as string | null) ?? null,
+    };
+    map.set(p.articleId, [...(map.get(p.articleId) ?? []), p]);
+  }
+  return map;
+}
+
+/** Stock of every article in one warehouse: quantity and value. */
+export async function loadWarehouseBalances(warehouseId: string): Promise<Map<string, { quantity: number; value: number }>> {
+  const { data } = await supabase.from('stock_balances').select('article_id, quantity, value').eq('warehouse_id', warehouseId);
+  return new Map(
+    ((data ?? []) as Row[]).map((b) => [b.article_id as string, { quantity: Number(b.quantity), value: Number(b.value) }]),
+  );
+}
+
+// ---------------------------------------------------------------- Statistika (phase 4)
+
+/** A stock movement for the statistics (movements of cancelled documents left out). */
+export interface StatMovement {
+  articleId: string;
+  kind: MovementKind;
+  quantity: number;
+  value: number;
+  occurredOn: string;
+  roomId: string | null;
+  reason: WriteoffReason | null;
+  /** Odpis from a document vs. a package discarded in Materiali. */
+  fromDocument: boolean;
+}
+
+/** An article line of an issued invoice / credit note, for revenue. */
+export interface StatSale {
+  articleId: string;
+  quantity: number;
+  /** Without VAT. */
+  net: number;
+  issuedOn: string;
+}
+
+/** Everything the statistics need for one issuer (all movements — turnover looks back). */
+export async function loadStockStatistics(issuerId: string): Promise<{
+  movements: StatMovement[];
+  sales: StatSale[];
+  onHand: Map<string, number>;
+  error?: string;
+}> {
+  const [moves, sales, balances] = await Promise.all([
+    supabase
+      .from('stock_movements')
+      .select('article_id, kind, quantity, value, occurred_on, room_id, document_id, stock_documents(status, reason)')
+      .eq('issuer_id', issuerId)
+      .order('occurred_on')
+      .limit(50000),
+    supabase
+      .from('invoice_lines')
+      .select('article_id, quantity, line_total_eur, vat_rate, invoices!inner(status, issuer_id, issued_at)')
+      .not('article_id', 'is', null)
+      .eq('invoices.status', 'issued')
+      .eq('invoices.issuer_id', issuerId)
+      .limit(50000),
+    supabase.from('stock_balances').select('article_id, quantity').eq('issuer_id', issuerId),
+  ]);
+  if (moves.error) return { movements: [], sales: [], onHand: new Map(), error: moves.error.message };
+  const movements: StatMovement[] = [];
+  for (const r of (moves.data ?? []) as Row[]) {
+    const doc = r.stock_documents as { status: string; reason: WriteoffReason | null } | null;
+    if (doc?.status === 'cancelled') continue;
+    movements.push({
+      articleId: r.article_id as string,
+      kind: r.kind as MovementKind,
+      quantity: Number(r.quantity),
+      value: Number(r.value),
+      occurredOn: r.occurred_on as string,
+      roomId: (r.room_id as string | null) ?? null,
+      reason: doc?.reason ?? null,
+      fromDocument: !!r.document_id,
+    });
+  }
+  const toLjubljanaDate = (iso: string) => new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Europe/Ljubljana' });
+  const saleRows: StatSale[] = ((sales.data ?? []) as Row[]).map((r) => {
+    const gross = Number(r.line_total_eur);
+    const rate = Number(r.vat_rate);
+    const vat = Math.round(((gross * rate) / (100 + rate)) * 100) / 100;
+    return {
+      articleId: r.article_id as string,
+      quantity: Number(r.quantity),
+      net: Math.round((gross - vat) * 100) / 100,
+      issuedOn: toLjubljanaDate((r.invoices as { issued_at: string }).issued_at),
+    };
+  });
+  const onHand = new Map<string, number>();
+  for (const b of (balances.data ?? []) as Row[]) {
+    const id = b.article_id as string;
+    onHand.set(id, (onHand.get(id) ?? 0) + Number(b.quantity));
+  }
+  return { movements, sales: saleRows, onHand };
+}
+
+/** Rows → a CSV Excel opens correctly (semicolons, decimal commas, BOM). */
+export function toCsv(rows: (string | number | null)[][]): string {
+  const cell = (v: string | number | null) => {
+    if (v === null) return '';
+    const text = typeof v === 'number' ? String(Math.round(v * 1000) / 1000).replace('.', ',') : v;
+    return /[;"\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return '\uFEFF' + rows.map((r) => r.map(cell).join(';')).join('\r\n') + '\r\n';
 }

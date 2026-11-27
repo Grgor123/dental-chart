@@ -3,6 +3,7 @@ import type { Issuer } from '../../hooks/useIssuers';
 import { useRooms } from '../../hooks/useRooms';
 import {
   MOVEMENT_KIND_LABELS,
+  articleCodeList,
   formatNumber,
   formatQty,
   loadArticleLedger,
@@ -16,7 +17,7 @@ import {
   dateSl,
   todayLjubljana,
 } from '../../hooks/useWarehouse';
-import { FIELD_INPUT, Notice, SECONDARY_BUTTON } from './parts';
+import { ArticleCode, FIELD_INPUT, Notice, SECONDARY_BUTTON } from './parts';
 import { QuickOutflowDialog } from './QuickOutflowDialog';
 
 // Skladišče → Zaloga (migration 068): stock of one issuer on a chosen date —
@@ -55,7 +56,7 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
     .filter(
       (r) =>
         (!onlyInStock || r.quantity !== 0) &&
-        (!q || `${r.article.sku ?? ''} ${r.article.name} ${r.article.location ?? ''}`.toLowerCase().includes(q)),
+        (!q || `${r.article.sku ?? ''} ${r.article.name} ${r.article.location ?? ''} ${articleCodeList(r.article).join(' ')}`.toLowerCase().includes(q)),
     )
     .sort((a, b) => a.article.name.localeCompare(b.article.name, 'sl'));
   // Articles with a minimum and no stock at all don't appear in the report.
@@ -120,6 +121,7 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
               <tr className="border-b border-[var(--ink,#1c2624)] text-xs text-[var(--ink-soft,#45524f)]">
                 <th className="py-1.5 pr-3">Šifra</th>
                 <th className="py-1.5 pr-3">Artikel</th>
+                <th className="py-1.5 pr-3">Koda</th>
                 <th className="py-1.5 pr-3">Enota</th>
                 <th className="py-1.5 pr-3">Lokacija</th>
                 <th className="py-1.5 pr-3 text-right">Prejeto</th>
@@ -142,6 +144,9 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
                     <td className="py-1.5 pr-3">
                       {r.article.name}
                       {r.article.productCode && <span className="ml-1.5 text-[10px] font-semibold text-[var(--accent,#2e6e62)]">LOT</span>}
+                    </td>
+                    <td className="py-1.5 pr-3">
+                      <ArticleCode article={r.article} />
                     </td>
                     <td className="py-1.5 pr-3">{r.article.unit}</td>
                     <td className="py-1.5 pr-3 text-[var(--ink-soft,#45524f)]">{r.article.location ?? '—'}</td>
@@ -187,7 +192,7 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
             </tbody>
             <tfoot>
               <tr className="border-t-2 border-[var(--ink,#1c2624)] font-semibold">
-                <td className="py-2 pr-3" colSpan={8}>
+                <td className="py-2 pr-3" colSpan={9}>
                   Vrednost zaloge{isToday ? '' : ` na dan ${dateSl(date)}`}
                 </td>
                 <td className="py-2 pr-3 text-right tabular-nums">{formatNumber(totalValue)} €</td>
