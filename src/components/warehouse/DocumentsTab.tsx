@@ -3,12 +3,17 @@ import { useAppNav } from '../../contexts/AppNavContext';
 import { SaleButton } from '../invoices/SaleButton';
 import { useRooms } from '../../hooks/useRooms';
 import { OutflowEditor } from './OutflowEditor';
+import { OpeningStockImportDialog } from './OpeningStockImportDialog';
+import { downloadText } from '../../lib/spreadsheet';
+import { issuerLabel } from '../../hooks/useIssuers';
 import { CountEditor } from './CountEditor';
 import type { Issuer } from '../../hooks/useIssuers';
 import {
   DOCUMENT_KIND_LABELS,
   WRITEOFF_REASON_LABELS,
   isOutflow,
+  toCsv,
+  todayLjubljana,
   formatNumber,
   useStockDocuments,
   useSuppliers,
@@ -17,7 +22,7 @@ import {
   dateSl,
 } from '../../hooks/useWarehouse';
 import { ReceiptEditor } from './ReceiptEditor';
-import { Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
+import { FIELD_INPUT, Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
 
 // Skladišče → Dokumenti (migration 068): the issuer's stock documents —
 // Prevzem (goods received from a supplier) and Začetno stanje (packages that
@@ -38,6 +43,10 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const { rooms } = useRooms();
   const [filter, setFilter] = useState<Filter>('all');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const warehouses = warehousesHook.warehouses.filter((w) => w.issuerId === issuer.id);
   const warehouseName = useMemo(() => new Map(warehousesHook.warehouses.map((w) => [w.id, w.name])), [warehousesHook.warehouses]);
@@ -102,14 +111,43 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
 
   const shown = docs.documents.filter(
     (d) =>
-      filter === 'all' ||
-      (filter === 'draft' ? d.status === 'draft' : filter === 'outflow' ? isOutflow(d.kind) : d.kind === 'receipt'),
+      (filter === 'all' ||
+        (filter === 'draft' ? d.status === 'draft' : filter === 'outflow' ? isOutflow(d.kind) : d.kind === 'receipt')) &&
+      (!from || d.docDate >= from) &&
+      (!to || d.docDate <= to),
   );
+
+  function exportCsv() {
+    const reasonOrPlace = (d: StockDocument) =>
+      d.supplierName ?? (d.roomId ? (rooms.find((r) => r.id === d.roomId)?.name ?? '') : d.reason ? WRITEOFF_REASON_LABELS[d.reason] : '');
+    downloadText(
+      `dokumenti_${issuerLabel(issuer).replace(/[^\p{L}\d]+/gu, '-')}_${from || 'od-zacetka'}_${to || todayLjubljana()}.csv`,
+      toCsv([
+        ['Številka', 'Vrsta', 'Datum', 'Stanje', 'Dobavitelj / ordinacija / razlog', 'Račun / dobavnica', 'Skladišče', 'Osnova', 'DDV', 'Vrednost zaloge', 'Vnesel', 'Opomba'],
+        ...shown.map((d) => [
+          d.number ?? 'osnutek',
+          DOCUMENT_KIND_LABELS[d.kind],
+          dateSl(d.docDate),
+          d.status === 'posted' ? 'potrjen' : d.status === 'cancelled' ? 'storniran' : 'osnutek',
+          reasonOrPlace(d),
+          [d.supplierDocNumber, d.deliveryNoteNumber].filter(Boolean).join(' / '),
+          warehouseName.get(d.warehouseId) ?? '',
+          d.totalNet,
+          d.totalVat,
+          d.totalCost == null ? null : isOutflow(d.kind) ? -d.totalCost : d.totalCost,
+          d.createdByName ?? '',
+          d.note ?? '',
+        ]),
+      ]),
+    );
+  }
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} title="Od" className={`${FIELD_INPUT} py-1 text-xs`} />
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} title="Do" className={`${FIELD_INPUT} py-1 text-xs`} />
           {(
             [
               ['all', 'Vsi'],
@@ -133,6 +171,12 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={!shown.length} onClick={exportCsv} className={SECONDARY_BUTTON}>
+            Izvozi (CSV)
+          </button>
+          <button type="button" onClick={() => setImporting(true)} title="Začetno stanje iz Čebelice (CSV / Excel)" className={SECONDARY_BUTTON}>
+            Uvozi začetno stanje
+          </button>
           {openInvoice && <SaleButton issuers={[issuer]} onOpen={(id) => openInvoice(id, { sale: true })} />}
           <button type="button" onClick={newReceipt} className={PRIMARY_BUTTON}>
             + Nov prevzem
@@ -140,6 +184,19 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
         </div>
       </div>
       {(error || docs.error) && <Notice error>{error ?? docs.error}</Notice>}
+      {done && <Notice>{done}</Notice>}
+      {importing && (
+        <OpeningStockImportDialog
+          issuer={issuer}
+          warehouses={warehouses.filter((w) => !w.archived)}
+          onClose={() => setImporting(false)}
+          onDone={(text) => {
+            setImporting(false);
+            setDone(text);
+            docs.reload();
+          }}
+        />
+      )}
 
       {docs.loading ? (
         <p className="text-sm text-[var(--muted,#6f7c79)]">Nalagam …</p>

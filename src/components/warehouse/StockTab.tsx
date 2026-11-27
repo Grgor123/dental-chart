@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { Issuer } from '../../hooks/useIssuers';
+import { issuerLabel, type Issuer } from '../../hooks/useIssuers';
+import { downloadText } from '../../lib/spreadsheet';
 import { useRooms } from '../../hooks/useRooms';
 import {
   MOVEMENT_KIND_LABELS,
   articleCodeList,
+  toCsv,
   formatNumber,
   formatQty,
   loadArticleLedger,
@@ -98,6 +100,35 @@ export function StockTab({ issuer }: { issuer: Issuer }) {
         <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Išči artikel …" className={`${FIELD_INPUT} w-56`} />
         <button type="button" onClick={report.reload} className={SECONDARY_BUTTON}>
           Osveži
+        </button>
+        <button
+          type="button"
+          disabled={!rows.length}
+          onClick={() =>
+            downloadText(
+              `zaloga_${issuerLabel(issuer).replace(/[^\p{L}\d]+/gu, '-')}_${date}.csv`,
+              toCsv([
+                [`Zaloga na dan ${dateSl(date)} — ${warehouseId ? (warehouses.find((w) => w.id === warehouseId)?.name ?? '') : 'vsa skladišča'}`],
+                ['Šifra', 'Artikel', 'Koda', 'Enota', 'Lokacija', 'Prejeto', 'Izdano', 'Na zalogi', 'Povp. nab. cena', 'Vrednost'],
+                ...rows.map((r) => [
+                  r.article.sku ?? '',
+                  r.article.name,
+                  articleCodeList(r.article).join(', '),
+                  r.article.unit,
+                  r.article.location ?? '',
+                  r.qtyIn,
+                  r.qtyOut,
+                  r.quantity,
+                  r.quantity > 0 ? Math.round((r.value / r.quantity) * 10000) / 10000 : null,
+                  r.value,
+                ]),
+                ['', 'Skupaj', '', '', '', null, null, null, null, Math.round(totalValue * 100) / 100],
+              ]),
+            )
+          }
+          className={SECONDARY_BUTTON}
+        >
+          Izvozi (CSV)
         </button>
       </div>
       {report.error && <Notice error>{report.error}</Notice>}
@@ -273,9 +304,41 @@ function LedgerDialog({ article, warehouseId, onClose }: { article: Article; war
               {warehouseId ? ` · ${warehousesHook.warehouses.find((w) => w.id === warehouseId)?.name ?? ''}` : ' · vsa skladišča'}
             </p>
           </div>
-          <button type="button" onClick={onClose} className={SECONDARY_BUTTON}>
-            Zapri
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={!movements?.length}
+              onClick={() =>
+                downloadText(
+                  `dnevnik_${(article.sku || article.name).replace(/[^\p{L}\d]+/gu, '-')}.csv`,
+                  toCsv([
+                    [`Dnevnik — ${article.name}`],
+                    ['Datum', 'Dogodek', 'Dokument', 'Dobavitelj / ordinacija', 'LOT', 'Skladišče', 'Prejem', 'Izdaja', 'Vrednost', 'Stanje', 'Vrednost stanja', 'Vnesel'],
+                    ...(movements ?? []).map((m) => [
+                      dateSl(m.occurredOn),
+                      MOVEMENT_KIND_LABELS[m.kind],
+                      m.documentNumber ?? (m.invoiceNumber ? `račun ${m.invoiceNumber}` : ''),
+                      describe(m),
+                      m.lot ?? '',
+                      warehousesHook.warehouses.find((w) => w.id === m.warehouseId)?.name ?? '',
+                      m.quantity > 0 ? m.quantity : null,
+                      m.quantity < 0 ? -m.quantity : null,
+                      m.value,
+                      m.quantityAfter,
+                      m.valueAfter,
+                      m.createdByName ?? '',
+                    ]),
+                  ]),
+                )
+              }
+              className={SECONDARY_BUTTON}
+            >
+              Izvozi (CSV)
+            </button>
+            <button type="button" onClick={onClose} className={SECONDARY_BUTTON}>
+              Zapri
+            </button>
+          </div>
         </div>
         {error && <Notice error>{error}</Notice>}
         {lots.length > 0 && (

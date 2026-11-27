@@ -2,20 +2,22 @@ import { useMemo, useState } from 'react';
 import { issuerLabel, type Issuer } from '../../hooks/useIssuers';
 import { useMaterialSettings } from '../../hooks/useMaterials';
 import { usePracticeContext } from '../../contexts/PracticeContext';
+import { downloadText } from '../../lib/spreadsheet';
 import {
   addArticleCode,
+  articleCodeList,
+  toCsv,
+  todayLjubljana,
   articleToQuantity,
   removeArticleCode,
   decimalText,
   formatNumber,
   parseDecimal,
   scanCodeLabel,
-  scanCodeOf,
   useArticles,
   type Article,
   type ArticleFields,
 } from '../../hooks/useWarehouse';
-import { parseUdi } from '../../lib/udi';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ArticleImportDialog } from './ArticleImportDialog';
 import { CommitInput, FIELD_INPUT, Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
@@ -169,15 +171,46 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
           <button type="button" onClick={() => setImporting(true)} className={SECONDARY_BUTTON}>
             Uvozi artikle
           </button>
+          <button
+            type="button"
+            title="Isti stolpci, kot jih bere uvoz — uredite v Excelu in uvozite nazaj"
+            onClick={() =>
+              downloadText(
+                `artikli_${issuerLabel(issuer).replace(/[^\p{L}\d]+/gu, '-')}_${todayLjubljana()}.csv`,
+                toCsv([
+                  ['sifra', 'naziv', 'enota', 'ean', 'prodajna_cena_z_ddv', 'ddv', 'za_prodajo', 'potrosni', 'min_zaloga', 'lokacija', 'zadnja_nabavna_cena', 'kode', 'arhiviran'],
+                  ...mine
+                    .filter((a) => showArchived || !a.archived)
+                    .map((a) => [
+                      a.sku ?? '',
+                      a.name,
+                      a.unit,
+                      a.ean ?? '',
+                      a.salePrice,
+                      a.vatRate,
+                      a.forSale ? 'da' : 'ne',
+                      a.consumable ? 'da' : 'ne',
+                      a.minStock,
+                      a.location ?? '',
+                      a.lastPurchasePrice,
+                      articleCodeList(a).filter((c) => c !== a.ean).join(', '),
+                      a.archived ? 'da' : '',
+                    ]),
+                ]),
+              )
+            }
+            className={SECONDARY_BUTTON}
+          >
+            Izvozi (CSV)
+          </button>
         </div>
       </div>
 
       <form
         className="flex flex-wrap items-end gap-2 rounded border border-dashed border-[var(--line,#ccd6d4)] p-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void add();
-        }}
+        // Enter in a field doesn't save (Gregor: typing a search into Naziv + Enter
+        // created an article) — only the "+ Nov artikel" button does.
+        onSubmit={(e) => e.preventDefault()}
       >
         <label className="flex flex-col gap-1 text-xs text-[var(--ink-soft,#45524f)]">
           Šifra
@@ -224,7 +257,7 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
             Potrošni material
           </label>
         </div>
-        <button type="submit" disabled={!draft.name.trim()} className={PRIMARY_BUTTON}>
+        <button type="button" disabled={!draft.name.trim()} onClick={() => void add()} className={PRIMARY_BUTTON}>
           + Nov artikel
         </button>
       </form>
@@ -337,23 +370,23 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                       </>
                     ) : (
                       <>
-                        <CommitInput value={a.ean ?? ''} ariaLabel="EAN" placeholder="EAN" onCommit={(t) => save(a.id, { ean: t.replace(/\s/g, '') })} />
-                        {/* HIBC / GS1 code of a quantity article (migration 072) — scan it into this field. */}
-                        <CommitInput
-                          value={scanCodeLabel(a.scanCode)}
-                          ariaLabel="Koda HIBC / GS1"
-                          placeholder="koda HIBC / GS1"
-                          className="font-mono text-xs"
-                          onCommit={(t) => {
-                            if (!t.trim()) return save(a.id, { scanCode: null });
-                            const scan = parseUdi(t);
-                            if (!scan) {
-                              setMessage({ text: 'Kode ni mogoče prebrati — skenirajte črtno kodo HIBC / GS1 z embalaže.', error: true });
-                              return { error: 'parse' };
-                            }
-                            return save(a.id, { scanCode: scanCodeOf(scan) });
-                          }}
-                        />
+                        <CommitInput value={a.ean ?? ''} ariaLabel="EAN" placeholder="EAN" className="!pb-0" onCommit={(t) => save(a.id, { ean: t.replace(/\s/g, '') })} />
+                        {/* A HIBC / GS1 code the article got when scanned at a receipt (migration 072) — shown
+                            like the extra codes, no separate field (Gregor); "+ dodatna koda" below adds any code. */}
+                        {a.scanCode && (
+                          <span className="flex items-center gap-1 px-1.5 font-mono text-[11px] text-[var(--ink-soft,#45524f)]">
+                            {scanCodeLabel(a.scanCode)}
+                            <button
+                              type="button"
+                              aria-label="Odstrani kodo"
+                              title="Odstrani to kodo"
+                              onClick={() => void save(a.id, { scanCode: null })}
+                              className="text-[var(--muted,#6f7c79)] hover:text-[var(--danger,#b3261e)]"
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        )}
                         {/* Other producers' codes for the same article (migration 073). */}
                         {a.codes.map((c) => (
                           <span key={c.id} className="flex items-center gap-1 px-1.5 font-mono text-[11px] text-[var(--ink-soft,#45524f)]">
@@ -376,8 +409,8 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                         <CommitInput
                           value=""
                           ariaLabel="Dodatna koda"
-                          placeholder="+ koda drugega proizv."
-                          className="text-xs"
+                          placeholder="+ dodatna koda"
+                          className="!py-0 text-xs"
                           onCommit={async (t) => {
                             if (!t.trim()) return;
                             const r = await addArticleCode(practiceId, a.id, t);

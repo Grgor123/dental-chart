@@ -877,7 +877,7 @@ export async function createStockDocument(
   practiceId: string | null,
   issuerId: string,
   warehouseId: string,
-  kind: 'receipt' | OutflowKind | 'inventory',
+  kind: 'receipt' | 'opening' | OutflowKind | 'inventory',
 ): Promise<{ id?: string; error?: string }> {
   if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
   const { data, error } = await supabase

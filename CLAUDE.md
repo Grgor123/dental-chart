@@ -151,6 +151,7 @@ src/
                                 # Sledljivost — see "Material stock and MDR"
     warehouse/                 # Skladišče page tabs — see "Skladišče" below
       DocumentsTab.tsx         # Dokumenti: all stock documents
+      OpeningStockImportDialog.tsx # Dokumenti → "Uvozi začetno stanje" (CSV)
       InventoryTab.tsx         # Inventura: counts list (+ CountEditor.tsx,
                                 # the count sheet)
       StatisticsTab.tsx        # Statistika: sales/margin, consumption,
@@ -581,7 +582,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`074_inventory_count.sql` — all confirmed run (016–019 are the
+`075_opening_stock_import.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -603,10 +604,10 @@ consents (Soglasja)" — 059's signing tablets were removed again by 060; 061 tr
 predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
-and one bill → several invoices, see "Izdajatelji"; 068–074 Skladišče, see
+and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 "Skladišče"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(074 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(075 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3680,8 +3681,8 @@ https://claude.ai/artifact/5BWGb91jXFjvibVteAocjb
   practice's issuer; no posting/cancelling another practice's document) —
   passed 2026-11-26 (127/127).
 - **Next phases** (plan page): 4. inventura and statistics — built, see
-  "Skladišče phase 4"; later: opening stock import from Čebelica (CSV),
-  material cost per service. Room transfers between warehouses: not needed
+  "Skladišče phase 4"; opening stock import — built, see "CSV import and
+  export"; later: material cost per service. Room transfers between warehouses: not needed
   for now (Gregor).
 
 ### Skladišče phase 2 — sales on invoices
@@ -3821,6 +3822,32 @@ write-offs, turnover / slow movers (not purchases per supplier); CSV export.
   `articleCodeList()`); Zaloga / Inventura search by code too.
 - **Tenant isolation**: section 4ad (another practice's count lines, a count
   in its warehouse) — passed 2026-11-27 (136/136).
+
+### Skladišče — CSV import and export
+
+**Status: built (2026-11-27) — migration 075 run; the import and the exports
+not yet tested by Gregor.**
+
+- **"Uvozi začetno stanje"** (Dokumenti, `OpeningStockImportDialog.tsx`;
+  migration 075 lets browsers create an `opening` document): a CSV / Excel
+  (e.g. Čebelica's stock export) with šifra / naziv, količina and nabavna
+  vrednost (or nabavna cena); template download. Rows match the issuer's
+  articles by šifra → code → name; missing ones can be created (kept by
+  quantity, "za prodajo" or "potrošni"). Preview with a status per row
+  (UDI-packaged articles refused — received by scanning; existing stock is
+  added to, with a warning). "Knjiži začetno stanje" = one posted "Začetno
+  stanje" document at the given values (a failure deletes the draft).
+- **Exports** ("Izvozi (CSV)", `toCsv()` — Excel-friendly): Artikli (the
+  import's columns + last purchase price and codes, so edit and import
+  back), Zaloga (on the chosen date / warehouse, with total), Dnevnik (one
+  article's movements), Dokumenti (the filtered list; Dokumenti gained
+  from / to date fields).
+- **Artikli tweaks** (Gregor): the separate "koda HIBC / GS1" field is gone —
+  such a code shows under the EAN with ✕, "+ dodatna koda" adds any code, the
+  gap between them is smaller; **Enter in the new-article fields doesn't
+  save** — only the "+ Nov artikel" button (typing a search into Naziv +
+  Enter had created an article). A bigger search bar + a hidden new-article
+  form were tried and reverted at Gregor's request.
 
 ### Chart printout (A4)
 
@@ -6245,7 +6272,11 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-27, later (Skladišče phase 4 — Inventura with a count
+*Last updated: 2026-11-27, evening (Skladišče CSV — opening stock import,
+exports of Artikli / Zaloga / Dnevnik / Dokumenti; Artikli tweaks —
+migration 075. See "Skladišče — CSV import and export".)*
+
+*Previous entry: 2026-11-27, later (Skladišče phase 4 — Inventura with a count
 sheet and package scanning, Statistika: sales and margin, consumption and
 write-offs, turnover, CSV export; Koda column — migration 074. See
 "Skladišče phase 4".)*
