@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="sl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Fotografije v kartoteko</title>
+<link rel="stylesheet" href="consent-sign.css">
+<style>
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 14px; }
+  .chip { font: inherit; font-size: 15px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--soft); cursor: pointer; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .big { display: block; width: 100%; text-align: center; font-size: 1.15rem; font-weight: 600; padding: 18px; border-radius: 10px; background: var(--accent); color: #fff; cursor: pointer; margin-top: 10px; }
+  .big.alt { background: #fff; color: var(--accent); border: 2px solid var(--accent); }
+  .big input { display: none; }
+  .files { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; }
+  .files li { font-size: 12px; color: var(--soft); text-align: center; }
+  .files .ph { width: 100%; aspect-ratio: 1; border-radius: 6px; background: #1c2624 center / cover no-repeat; margin-bottom: 4px; }
+  .ok { color: var(--accent); font-weight: 600; }
+  .bad { color: var(--danger); font-weight: 600; }
+</style>
+</head>
+<body>
+  <!-- Static page on GitHub Pages (Edge Functions can't serve HTML on the
+       shared domain — see sms-consent.html). Opened from the QR code on the
+       patient record ("Slikaj s telefonom", migration 076); talks to the
+       patient-image-upload function. For the practice's own phone only. -->
+  <div class="wrap" id="app"><div class="card center">Nalaganje …</div></div>
+  <script src="backend.js"></script>
+  <script>
+  (function () {
+    var app = document.getElementById('app');
+    var token = new URLSearchParams(location.search).get('token') || '';
+    var endpoint = window.dcFunctionUrl('patient-image-upload') + '?token=' + encodeURIComponent(token);
+    var CATS = {
+      photo: [['intraoral', 'Intraoralna'], ['extraoral', 'Obraz'], ['smile', 'Nasmeh'], ['model', 'Model'], ['other', 'Drugo']],
+      xray: [['periapical', 'Zobni'], ['panoramic', 'OPG'], ['other', 'Drugo']]
+    };
+    var TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
+    var state = { category: null, stage: null, kind: 'photo' };
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+    function message(title, text) {
+      app.innerHTML = '<div class="card center"><h1>' + esc(title) + '</h1><p class="meta">' + esc(text) + '</p></div>';
+    }
+    function post(body) {
+      return fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok || j.error) throw new Error(j.error || 'napaka'); return j; }); });
+    }
+    function put(url, blob) {
+      var form = new FormData();
+      form.append('cacheControl', '3600');
+      form.append('', blob);
+      return fetch(url, { method: 'PUT', body: form }).then(function (r) { if (!r.ok) throw new Error('upload'); });
+    }
+    function thumbOf(file) {
+      if (!window.createImageBitmap) return Promise.resolve(null);
+      return createImageBitmap(file).then(function (bmp) {
+        var scale = Math.min(1, 400 / Math.max(bmp.width, bmp.height));
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(bmp.width * scale));
+        c.height = Math.max(1, Math.round(bmp.height * scale));
+        c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+        var size = { width: bmp.width, height: bmp.height };
+        bmp.close && bmp.close();
+        return new Promise(function (resolve) {
+          c.toBlob(function (b) { resolve({ blob: b, width: size.width, height: size.height }); }, 'image/jpeg', 0.82);
+        });
+      }).catch(function () { return null; });
+    }
+
+    function uploadOne(file, li) {
+      var status = li.querySelector('[data-s]');
+      var type = file.type || 'image/jpeg';
+      if (TYPES.indexOf(type) < 0) { status.className = 'bad'; status.textContent = 'ni slika'; return Promise.resolve(); }
+      var thumb = null;
+      return thumbOf(file).then(function (t) {
+        thumb = t;
+        if (t && t.blob) li.querySelector('.ph').style.backgroundImage = 'url(' + URL.createObjectURL(t.blob) + ')';
+        return post({ action: 'start', mimeType: type, size: file.size, hasThumb: !!(t && t.blob) });
+      }).then(function (start) {
+        return put(start.uploadUrl, file).then(function () {
+          if (thumb && thumb.blob && start.thumbUploadUrl) return put(start.thumbUploadUrl, thumb.blob).catch(function () {});
+        }).then(function () {
+          return post({
+            action: 'finish', imageId: start.imageId, mimeType: type, fileName: file.name,
+            width: thumb ? thumb.width : null, height: thumb ? thumb.height : null,
+            category: state.category, stage: state.stage
+          });
+        });
+      }).then(function () {
+        status.className = 'ok'; status.textContent = '✓ shranjeno';
+      }).catch(function (e) {
+        status.className = 'bad';
+        status.textContent = e && e.message === 'too_large' ? 'prevelika' : 'ni uspelo';
+      });
+    }
+
+    function handle(files) {
+      var list = app.querySelector('[data-files]');
+      var chain = Promise.resolve();
+      Array.prototype.forEach.call(files, function (file) {
+        var li = document.createElement('li');
+        li.innerHTML = '<div class="ph"></div><span data-s>nalagam …</span>';
+        list.insertBefore(li, list.firstChild);
+        // One at a time: phones on mobile data cope better.
+        chain = chain.then(function () { return uploadOne(file, li); });
+      });
+    }
+
+    function chips(name, options, current) {
+      return '<div class="chips" data-group="' + name + '">' + options.map(function (o) {
+        return '<button type="button" class="chip' + (current === o[0] ? ' on' : '') + '" data-v="' + esc(o[0] === null ? '' : o[0]) + '">' + esc(o[1]) + '</button>';
+      }).join('') + '</div>';
+    }
+
+    function render(data) {
+      state.kind = data.kind === 'xray' ? 'xray' : 'photo';
+      state.category = CATS[state.kind][0][0];
+      app.innerHTML =
+        '<div class="card">' +
+          '<div class="practice">' + esc(data.practiceName) + '</div>' +
+          '<h1>' + esc(data.patientName) + '</h1>' +
+          '<p class="meta">Fotografije se shranijo v kartoteko tega pacienta. Povezava velja še ' + esc(data.minutesLeft) + ' min.</p>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="small">Vrsta</div>' + chips('category', CATS[state.kind], state.category) +
+          (state.kind === 'photo' ? '<div class="small">Pred / po posegu</div>' + chips('stage', [[null, '—'], ['before', 'Pred'], ['after', 'Po']], null) : '') +
+          '<label class="big">Posnemi fotografijo<input type="file" accept="image/*" capture="environment" data-camera></label>' +
+          '<label class="big alt">Izberi iz galerije<input type="file" accept="image/*" multiple data-gallery></label>' +
+        '</div>' +
+        '<div class="card"><ul class="files" data-files></ul><p class="small" style="margin-top:10px">Ko končate, zaprite to stran. V ordinaciji kliknite »Zaključi«.</p></div>';
+
+      Array.prototype.forEach.call(app.querySelectorAll('[data-group]'), function (group) {
+        group.addEventListener('click', function (e) {
+          var b = e.target.closest('.chip');
+          if (!b) return;
+          Array.prototype.forEach.call(group.children, function (c) { c.classList.toggle('on', c === b); });
+          state[group.getAttribute('data-group')] = b.getAttribute('data-v') || null;
+        });
+      });
+      ['[data-camera]', '[data-gallery]'].forEach(function (sel) {
+        var input = app.querySelector(sel);
+        input.addEventListener('change', function () {
+          if (input.files && input.files.length) handle(input.files);
+          input.value = '';
+        });
+      });
+    }
+
+    fetch(endpoint).then(function (r) { return r.json(); }).then(function (data) {
+      if (data.status === 'ok') render(data);
+      else if (data.status === 'expired') message('Povezava je potekla', 'Na računalniku v ordinaciji odprite novo kodo QR.');
+      else if (data.status === 'closed') message('Povezava je zaključena', 'Na računalniku v ordinaciji odprite novo kodo QR.');
+      else message('Povezava ni veljavna', 'Preverite kodo QR.');
+    }).catch(function () { message('Napaka', 'Strani ni bilo mogoče naložiti. Poskusite znova.'); });
+  })();
+  </script>
+</body>
+</html>

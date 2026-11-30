@@ -868,6 +868,46 @@ async function main() {
     }
   }
 
+  // 4ae. X-rays and photos (076_patient_images.sql) — account 2 can't read
+  // account 1's images, files or phone links, put an image on account 1's
+  // patient, upload into account 1's folder, or open a phone link for account
+  // 1's patient.
+  if (account1PracticeId) {
+    const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    const { data: leakedImages } = await client2.from('patient_images').select('id').eq('practice_id', account1PracticeId).limit(5);
+    check("account 2 cannot read account 1's images", !leakedImages || leakedImages.length === 0, `${leakedImages?.length ?? 0} row(s) visible`);
+    const { data: leakedLinks } = await client2.from('image_upload_links').select('id').eq('practice_id', account1PracticeId).limit(5);
+    check("account 2 cannot read account 1's phone upload links", !leakedLinks || leakedLinks.length === 0, `${leakedLinks?.length ?? 0} row(s) visible`);
+    if (foreignPatientId) {
+      for (const folderPractice of [account1PracticeId, account2Practice?.practice_id]) {
+        const id = crypto.randomUUID();
+        const { error: imageSpoof } = await client2.from('patient_images').insert({
+          id,
+          practice_id: account2Practice?.practice_id,
+          patient_id: foreignPatientId,
+          kind: 'photo',
+          storage_path: `${folderPractice}/${foreignPatientId}/${id}.jpg`,
+          mime_type: 'image/jpeg',
+          size_bytes: 1,
+        });
+        check(`account 2 cannot add an image to account 1's patient (folder of practice ${folderPractice === account1PracticeId ? '1' : '2'})`, !!imageSpoof, imageSpoof ? imageSpoof.message : 'insert unexpectedly succeeded');
+      }
+      const { error: linkSpoof } = await client2.rpc('create_image_upload_link', { p_patient_id: foreignPatientId, p_kind: 'photo' });
+      check("account 2 cannot open a phone upload link for account 1's patient", !!linkSpoof, linkSpoof ? linkSpoof.message : 'call unexpectedly succeeded');
+      const { error: uploadSpoof } = await client2.storage
+        .from('patient-images')
+        .upload(`${account1PracticeId}/${foreignPatientId}/verify-${crypto.randomUUID()}.txt`, new Blob(['x'], { type: 'text/plain' }));
+      check("account 2 cannot upload into account 1's folder", !!uploadSpoof, uploadSpoof ? uploadSpoof.message : 'upload unexpectedly succeeded');
+      const { data: listed } = await client2.storage.from('patient-images').list(`${account1PracticeId}/${foreignPatientId}`, { limit: 5 });
+      check("account 2 cannot list account 1's files", !listed || listed.length === 0, `${listed?.length ?? 0} file(s) visible`);
+    }
+    const { data: account1Image } = await client1.from('patient_images').select('storage_path').limit(1).maybeSingle();
+    if (account1Image) {
+      const { data: signed } = await client2.storage.from('patient-images').createSignedUrl(account1Image.storage_path, 60);
+      check("account 2 cannot open account 1's image file", !signed?.signedUrl, signed?.signedUrl ? 'signed URL issued' : '');
+    }
+  }
+
   // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
   // article on its own invoice (that would move account 1's stock on issue),
   // and can't switch account 1's issuer to "no buyer name".

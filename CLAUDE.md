@@ -166,6 +166,12 @@ src/
       SuppliersTab.tsx         # Dobavitelji
       WarehousesTab.tsx        # Skladišča
       parts.tsx                # Shared inputs/buttons
+    imaging/                   # Patient record → Rentgeni / Fotografije —
+                                # see "X-rays and photos"
+      PatientImagesPanel.tsx   # one tab: previews, + Dodaj, drop, Galerija
+      ImageUploadDialog.tsx    # details for the picked files, Naloži
+      ImageViewer.tsx          # full screen: zoom, brightness, compare
+      PhoneUploadDialog.tsx    # "Slikaj s telefonom" QR code
     materials/
       ScanParts.tsx            # Scan field (scanner + camera), confirmation
                                 # card (new product, FEFO, expired, room)
@@ -582,7 +588,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`075_opening_stock_import.sql` — all confirmed run (016–019 are the
+`076_patient_images.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -605,9 +611,9 @@ predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
 and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
-"Skladišče"). `supabase/schema.sql`
+"Skladišče"; 076 X-rays and photos, see "X-rays and photos"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(075 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(076 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3849,6 +3855,57 @@ not yet tested by Gregor.**
   Enter had created an article). A bigger search bar + a hidden new-article
   form were tried and reverted at Gregor's request.
 
+### X-rays and photos (Rentgeni / Fotografije) — imaging step 1
+
+**Status: built (2026-11-30) — migration 076 and `patient-image-upload`
+(`--no-verify-jwt`) not yet run / deployed; not yet tested by Gregor.**
+Roadmap item 10, step 1 of the agreed plan (2: KaVo Focus / CLINIVIEW helper
+on the practice PC, 3: automatic receiving from X-dent's PACS, 4: CBCT).
+Gregor's choices: two tabs; phone upload by QR code; 2D DICOM shown in the
+app; photo-use consent for the website later.
+
+- **Storage**: private bucket `patient-images`, `<practice>/<patient>/<id>.<ext>`
+  + `<id>_thumb.jpg` (JPEG ≤ 400 px made in the browser). Storage policies:
+  folder 1 = own practice; insert and read only; delete only a file no row
+  points at (a failed upload); no update. Shown through signed URLs.
+- **`patient_images`**: kind xray / photo, category (X-ray: zobni, bitewing,
+  OPG, telerentgen, CBCT, drugo; photo: intraoralna, obraz, nasmeh, model,
+  drugo), stage pred / po (photos), teeth, date, description, file data,
+  `is_dicom` + technical `dicom_meta` (never the patient data in the file),
+  source upload / phone (studio / device reserved for steps 2–3), uploader.
+  A medical record: never deleted, **Arhiviraj** / Obnovi; the file fields
+  can't change (`prepare_patient_image`); a patient with images can't be
+  deleted. Audit log: insert / update by trigger; opening the viewer logs a
+  view.
+- **Patient record → Frame 3 → Rentgeni / Fotografije**
+  (`PatientImagesPanel.tsx`, `usePatientImages.ts`): previews newest first,
+  "+ Dodaj" or drop files (X-rays: DICOM, JPG/PNG, PDF report, ZIP for a
+  CBCT), "Galerija", "Arhivirane (N)". The upload dialog takes one set of
+  details for all files — type (suggested from the DICOM modality), date
+  (DICOM study date where present), teeth (default: teeth selected on the
+  chart), description, pred / po.
+- **Viewer** (`ImageViewer.tsx`, full screen): zoom (wheel, + / −), drag,
+  Svetlost / Kontrast / Negativ, arrows, details editable on the right,
+  "Prenesi izvirnik"; **Primerjaj** → pick a second image: side by side or
+  one over the other with a **Drsnik** (before / after).
+- **DICOM** (`lib/dicom.ts`, `dicom-parser`): uncompressed 8/16 bit,
+  MONOCHROME1/2, RGB, rescale + the file's window; JPEG baseline via the
+  browser. JPEG lossless / 2000 and CBCT volumes: stored and downloadable,
+  not shown yet.
+- **"Slikaj s telefonom"** (Fotografije; `PhoneUploadDialog.tsx`,
+  `image_upload_links`, `create_image_upload_link()` /
+  `close_image_upload_link()`): QR code → `docs/image-upload.html` →
+  `patient-image-upload` function (signed one-time upload URLs straight into
+  the bucket, then records the image as source "phone" under the user who
+  opened the link). Valid 30 minutes, closed by "Zaključi"; type and pred /
+  po chosen on the phone; the dialog shows what arrived every 3 s. For the
+  practice's phone, not the patient's. **Works on a phone only once
+  `docs/image-upload.html` is on main** (GitHub Pages).
+- **Size**: the project's upload limit applies (Free plan 50 MB per file —
+  a CBCT ZIP may need Pro).
+- **Tenant isolation**: section 4ae (images, phone links, files and folders
+  of another practice) — not yet run.
+
 ### Chart printout (A4)
 
 **Status: built, confirmed by Gregor (2026-10-08).** A printer icon right
@@ -6272,7 +6329,11 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-27, evening (Skladišče CSV — opening stock import,
+*Last updated: 2026-11-30 (X-rays and photos in the patient record —
+upload, DICOM viewer, compare, phone upload by QR — migration 076. See "X-rays
+and photos".)*
+
+*Previous entry: 2026-11-27, evening (Skladišče CSV — opening stock import,
 exports of Artikli / Zaloga / Dnevnik / Dokumenti; Artikli tweaks —
 migration 075. See "Skladišče — CSV import and export".)*
 

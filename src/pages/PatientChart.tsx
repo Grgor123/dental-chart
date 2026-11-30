@@ -18,6 +18,8 @@ import { useVisit } from '../hooks/useVisit';
 import { useToothHistory } from '../hooks/useToothHistory';
 import { usePatientHistory, type PatientHistoryEntry } from '../hooks/usePatientHistory';
 import { logPatientAccess } from '../hooks/useAuditLog';
+import { usePatientImages } from '../hooks/usePatientImages';
+import { PatientImagesPanel } from '../components/imaging/PatientImagesPanel';
 import { SignVisitModal } from '../components/chart/SignVisitModal';
 import { PatientConsentsPanel } from '../components/consents/PatientConsentsPanel';
 import { PatientPlansPanel } from '../components/plans/PatientPlansPanel';
@@ -76,34 +78,14 @@ const WHOLE_TOOTH_MARKER_STATUSES: ToothStatus[] = [
   'overlay_planned', 'overlay', 'overlay_existing',
 ];
 
-// ---------------------------------------------------------------------
-// Frame 3 (Rentgeni/Fotografije) placeholder data — per
-// Gregor's explicit choice, this stays exactly as fabricated as it was in
-// PatientPageMockup.tsx (no imaging/messaging backend exists — CLAUDE.md's
-// "Out of Scope for Phase 1"). Copied verbatim from that file rather than
-// referencing it, since the mockup stays a separate, independent dev-only
-// sandbox (same role StatusShowcase.tsx already plays) — not imported from
-// here. Frame 5's own appointment status/date/time is real now (see
-// useUpcomingAppointments below), and so is its invoice panel (useInvoiceList,
-// supabase/migrations/023_add_invoicing.sql).
-// ---------------------------------------------------------------------
+// Frame 3's Rentgeni / Fotografije tabs are real (PatientImagesPanel,
+// migration 076).
 // "Ni termina" has no equivalent in the real AppointmentStatus enum (see
 // useAppointments.ts) — it means "no appointment row exists at all," not a
 // status any row can hold. Kept as a small local addition to
 // APPOINTMENT_STATUS_META's shape rather than widening that shared type
 // with a value the database itself never stores.
 const NI_TERMINA_META = { label: 'Ni termina', pillClass: 'border-2 border-[#9CA3AF] bg-white text-[var(--ink,#1c2624)]' };
-
-const MOCK_RTG_GALLERY = [
-  { date: '11. 10. 2026', opis: 'Panoramski posnetek (OPG)' },
-  { date: '3. 1. 2023', opis: 'Lokalni posnetek — zgornji desni kvadrant' },
-  { date: '22. 9. 2022', opis: 'Lokalni posnetek — implantat 21' },
-];
-
-const MOCK_PHOTOS = [
-  { date: '11. 10. 2026', opis: 'Pred posegom — zgornji lok' },
-  { date: '3. 1. 2023', opis: 'Most 13–15, po namestitvi' },
-];
 
 // Frame 3's "Sporočila" tab is real (usePatientMessages) — status colors.
 const MESSAGE_TONE_CLASSES: Record<MessageTone, string> = {
@@ -262,11 +244,9 @@ function sameTarget(a: Target, b: Target): boolean {
 // The real Patient Record page — ports PatientPageMockup.tsx's full
 // 8-frame layout onto this page's own real, Supabase-backed chart/
 // toolbar/detail-panel logic (unchanged from before this port). Sections
-// with no real backend yet (Frame 1's health banner, Frame 3's Rentgeni/
-// Fotografije, Frame 5's Podrobnosti termina) stay exactly as
-// fabricated placeholder content as they were in the mockup — building
-// real appointments/imaging/messaging is out of scope (CLAUDE.md's own
-// "Out of Scope for Phase 1"). Frame 2 (patient info) and Frame 8
+// with no real backend yet stayed placeholder content at first; Frame 1's
+// health banner, Frame 3 (images, messages, consents, plans) and Frame 5
+// have since become real. Frame 2 (patient info) and Frame 8
 // (Pretekli termini) are real now — see their own sections below.
 //
 // Two ways to set a status, both wired to the same underlying data so
@@ -579,9 +559,9 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
   const [infoTab, setInfoTab] = useState<'rentgeni' | 'fotografije' | 'sporocila' | 'soglasja' | 'predracuni'>('rentgeni');
   const [messageFilter, setMessageFilter] = useState<'all' | MessageChannel>('all');
   const [openEmail, setOpenEmail] = useState<PatientMessage | null>(null);
+  const patientImages = usePatientImages(patientId);
   const patientMessages = usePatientMessages(patientId, patientDraft.phone ?? null, infoTab === 'sporocila');
-  const [rtgGalleryOpen, setRtgGalleryOpen] = useState(false);
-
+  
   // ---- Frame 5: this patient's invoices — drafts to finish, and issued
   // bank-transfer invoices not yet paid (cash/card are paid on the spot).
   const { invoices: patientInvoices, createDraft } = useInvoiceList(patientId);
@@ -1370,26 +1350,17 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
             </button>
           ))}
         </div>
-        {infoTab === 'rentgeni' && (
-          <button
-            type="button"
-            onClick={() => setRtgGalleryOpen(true)}
-            className="mb-2 flex-none rounded-full border border-[var(--ink,#1c2624)] px-3 py-1 text-xs font-semibold text-[var(--ink,#1c2624)] hover:border-[var(--accent,#2e6e62)] hover:text-[var(--accent,#2e6e62)]"
-          >
-            RTG galerija
-          </button>
-        )}
       </div>
 
-      {infoTab === 'rentgeni' && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2">
-          <p className="flex-none text-xs italic text-[var(--muted,#6f7c79)]">
-            Mockup — slike bi se sem prenesle samodejno iz RTG aparata/studia. Prikazan je najnovejši posnetek.
-          </p>
-          <div className="flex w-full flex-1 items-center justify-center rounded-md bg-[#e7e7e7] text-sm text-[var(--muted,#6f7c79)]">
-            {MOCK_RTG_GALLERY[0].opis} · {MOCK_RTG_GALLERY[0].date}
-          </div>
-        </div>
+      {(infoTab === 'rentgeni' || infoTab === 'fotografije') && (
+        <PatientImagesPanel
+          key={infoTab}
+          kind={infoTab === 'rentgeni' ? 'xray' : 'photo'}
+          patientId={patientId}
+          patientName={`${patientDraft.firstName} ${patientDraft.lastName}`.trim()}
+          api={patientImages}
+          selectedTeeth={[...new Set(selection.map((t) => t.fdi))]}
+        />
       )}
       {infoTab === 'predracuni' && (
         <PatientPlansPanel
@@ -1405,23 +1376,6 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
           patientEmail={patientDraft.email || null}
           practiceName={practiceName ?? ''}
         />
-      )}
-      {infoTab === 'fotografije' && (
-        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-          <p className="flex-none text-xs italic text-[var(--muted,#6f7c79)]">
-            Mockup — klinične fotografije, ki jih zdravnik naloži med zdravljenjem.
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            {MOCK_PHOTOS.map((photo, i) => (
-              <div key={i} className="flex flex-col gap-1">
-                <div className="flex aspect-square w-full items-center justify-center rounded-md bg-[#e7e7e7] text-xs text-[var(--muted,#6f7c79)]">
-                  {photo.opis}
-                </div>
-                <span className="text-xs text-[var(--muted,#6f7c79)]">{photo.date}</span>
-              </div>
-            ))}
-          </div>
-        </div>
       )}
       {infoTab === 'sporocila' && (
         <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -2301,28 +2255,6 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
               onWholeToothStatusChange={(status) => handleWholeToothStatusChange(selectedFdi, status)}
               onNotesChange={(text) => setNotesByFdi((prev) => ({ ...prev, [selectedFdi]: text }))}
             />
-          </div>
-        )}
-
-        {rtgGalleryOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onClick={() => setRtgGalleryOpen(false)}>
-            <div className="max-h-[80vh] w-full max-w-2xl overflow-y-auto rounded-md bg-[var(--surface,#fff)] p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
-              <div className="mb-4 flex items-center justify-between">
-                <h2 className="text-xl font-bold text-[var(--ink,#1c2624)]">RTG galerija</h2>
-                <button type="button" onClick={() => setRtgGalleryOpen(false)} className="text-[var(--ink-soft,#45524f)] hover:text-[var(--accent,#2e6e62)]">
-                  ✕
-                </button>
-              </div>
-              <p className="mb-4 text-sm italic text-[var(--muted,#6f7c79)]">Mockup — tu bo prikazana celotna RTG galerija pacienta.</p>
-              <div className="grid grid-cols-2 gap-3">
-                {MOCK_RTG_GALLERY.map((img, i) => (
-                  <div key={i} className="flex flex-col gap-1">
-                    <div className="flex aspect-[4/3] w-full items-center justify-center rounded-md bg-[#e7e7e7] text-xs text-[var(--muted,#6f7c79)]">{img.opis}</div>
-                    <span className="text-xs text-[var(--muted,#6f7c79)]">{img.date}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           </div>
         )}
 
