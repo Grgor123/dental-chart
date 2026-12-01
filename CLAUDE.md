@@ -3857,8 +3857,11 @@ not yet tested by Gregor.**
 
 ### X-rays and photos (Rentgeni / Fotografije) — imaging step 1
 
-**Status: built (2026-11-30) — migration 076 and `patient-image-upload`
-(`--no-verify-jwt`) not yet run / deployed; not yet tested by Gregor.**
+**Status: built (2026-11-30) — migration 076 run, `patient-image-upload`
+(`--no-verify-jwt`) deployed, live on main. Tested by Gregor: upload from the
+computer and "Slikaj s telefonom" by QR code work. Not yet tested: a DICOM
+export from CLINIVIEW (Gregor tests it later at the practice — if it's JPEG
+lossless / JPEG 2000 the viewer needs a decoder), and isolation section 4ae.**
 Roadmap item 10, step 1 of the agreed plan (2: KaVo Focus / CLINIVIEW helper
 on the practice PC, 3: automatic receiving from X-dent's PACS, 4: CBCT).
 Gregor's choices: two tabs; phone upload by QR code; 2D DICOM shown in the
