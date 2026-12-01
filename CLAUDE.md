@@ -172,6 +172,9 @@ src/
       ImageUploadDialog.tsx    # details for the picked files, Naloži
       ImageViewer.tsx          # full screen: zoom, brightness, compare
       PhoneUploadDialog.tsx    # "Slikaj s telefonom" QR code
+      DeviceCaptureDialog.tsx  # "Prevzemi iz CLINIVIEW" (waiting for X-rays)
+      ImageInboxDialog.tsx     # "Nerazvrščeni posnetki" — both: see "X-ray
+                                # software helper"
     materials/
       ScanParts.tsx            # Scan field (scanner + camera), confirmation
                                 # card (new product, FEFO, expired, room)
@@ -195,6 +198,8 @@ src/
       IntegrationsSection.tsx  # Nastavitve → Integracije (owners): outbound
                                 # webhooks — see "Outbound webhooks" below
       ApiKeysSection.tsx       # Integracije → API ključi (inbound API)
+      ImagingDevicesSection.tsx # Nastavitve → Slikovne naprave (owners) —
+                                # see "X-ray software helper"
       ZzzsPickerDialog.tsx     # Cenik → "+ Iz šifranta ZZZS" — see "ZZZS
                                 # šifrant" below
       PriceListImportDialog.tsx # Cenik → "Uvozi cenik" (CSV/.xlsx, preview)
@@ -398,6 +403,10 @@ src/
                                 # email, storno) + live A4 preview
 ```
 
+`tools/imaging-helper/` is the Windows tray program "Prevzem slik" (C# 5,
+built with Windows' own compiler into `docs/imaging-helper/PrevzemSlik.exe`)
+— see "X-ray software helper".
+
 Outside `src/`: `supabase/functions/_shared/invoice/` (`calc.ts` invoice
 arithmetic, `render.ts` A4/receipt HTML, `payment.ts` IBAN/sklic/UPN QR
 payload) is pure TS shared the same way. `supabase/functions/_shared/questionnaire.ts` holds the
@@ -588,7 +597,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`076_patient_images.sql` — all confirmed run (016–019 are the
+`077_imaging_devices.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -611,9 +620,10 @@ predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 "Milk teeth and mixed dentition"; 063–064 material stock and MDR
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
 and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
-"Skladišče"; 076 X-rays and photos, see "X-rays and photos"). `supabase/schema.sql`
+"Skladišče"; 076 X-rays and photos, see "X-rays and photos"; 077 the X-ray
+software helper, see "X-ray software helper"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(076 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(077 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3910,6 +3920,114 @@ app; photo-use consent for the website later.
 - **Tenant isolation**: section 4ae (images, phone links, files and folders
   of another practice) — passed 2026-12-01 (144/144).
 
+### X-ray software helper (Prevzem slik) — imaging step 2
+
+**Status: built (2026-12-01) — migration 077 run, `imaging-device`
+(`--no-verify-jwt`) deployed, isolation 4af passed (149/149). The helper and
+the matching are not yet tested by Gregor (checklist: sheet "To test" in
+`Dental charting documentation/Dental charting - feature list.xlsx`).** Gregor's choices:
+- **Patient matching:** the patient waiting on the record first, then the
+  name and birth date in the DICOM file, then "Nerazvrščeni".
+- **Form:** a small Windows tray program.
+- **Machines:** CLINIVIEW runs on a different PC from the app, so the helper
+  must not depend on the browser.
+
+CLINIVIEW's own export has not been tested yet (see step 1).
+
+- **The helper** (`tools/imaging-helper/PrevzemSlik.cs`, built by `build.ps1`
+  into `docs/imaging-helper/PrevzemSlik.exe`, ~30 KB):
+  - Built with the C# 5 compiler and .NET Framework 4.8 that ship with
+    Windows, so the practice PC needs no install and no admin rights.
+  - Runs as a tray icon: teal = connected, grey = not set up, red = a problem.
+  - Watches one folder, top level only. A file is sent once it has stayed the
+    same for two 5-second scans and can be opened exclusively.
+  - Sends DICOM (detected by the `DICM` magic, extension or not), JPG, PNG,
+    BMP, TIFF, ZIP and PDF, up to 50 MB each.
+  - Sent files move to `Poslano\<date>\`. A failure is retried after 1 minute,
+    then every 5. An unsupported or too large file is skipped.
+  - Checks in every 20 s, sending its version and folder. Shows a balloon
+    when the practice starts waiting for a patient, and after each batch
+    ("2 posnetka shranjena: Ana Novak" / "… ni dodeljeno").
+  - Settings window: the key, the folder, "Zaženi ob prijavi v Windows"
+    (`HKCU\…\Run`) and "Preizkusi povezavo".
+  - Keeps its settings in `%APPDATA%\PrevzemSlik\config.json`, with the key
+    encrypted (DPAPI), and writes `log.txt` in the same folder.
+  - The exe isn't code-signed, so SmartScreen warns on the first run.
+- **Device keys** (`imaging_devices`, Nastavitve → **Slikovne naprave**,
+  `ImagingDevicesSection.tsx`, owners only):
+  - Each device has a name and a key `img_<project ref>_<40 chars>`, so the
+    helper knows the function URL from the key alone. The key is made in the
+    browser and shown once; only its SHA-256 hash is stored.
+  - The list shows connected / last seen, the folder, the last upload and the
+    count, plus "Prekliči ključ", the download link and setup steps.
+  - Browsers may only rename or revoke a device (trigger
+    `guard_imaging_device`).
+- **`imaging-device` function** (device key in `X-Device-Key`):
+  - `hello` returns the practice and the patient being waited for.
+  - `start` returns a signed upload URL to `<practice>/device/<id>.<ext>`.
+  - `finish` checks the file arrived, reads the DICOM header (dicom-parser,
+    `SpecificCharacterSet` honoured, files up to 40 MB) and decides where the
+    image goes:
+    1. **The waiting patient** (`image_capture_sessions`, newest open one)
+       gets it, unless the file names someone else. "Someone else" means none
+       of the patient's last-name words appear in the file's name, or the
+       birth date differs. Such a file goes to "Nerazvrščeni" as `mismatch`.
+    2. Otherwise, **the one patient** whose first and last name are all in
+       the file's name **and** whose birth date matches gets it. A match on
+       name plus the internal record number (`PatientID`) also counts.
+    3. Otherwise the file goes to **`image_inbox`**, with reason
+       `no_session` / `no_match` / `ambiguous` / `mismatch`.
+  - Category: the file's modality (IO → zobni, PX → OPG, CT / multi-frame →
+    CBCT) first, then the choice made when waiting.
+  - Date: the study date, else today. Teeth: from the waiting session.
+  - Source `device`. The uploader is whoever started waiting, else the device
+    name.
+- **Patient record → Rentgeni:**
+  - **"Prevzemi iz CLINIVIEW"** (`DeviceCaptureDialog.tsx`) asks for the type
+    (default Zobni) and teeth (default: selected on the chart). It then calls
+    `start_image_capture()`: one waiting patient per practice, so starting
+    closes any earlier one and names who was waiting before.
+  - While waiting, the dialog shows each device's connection status and the
+    export folder, and checks every 3 s for what arrived. Files sent to
+    "Nerazvrščeni" meanwhile get a "Preglej" button. Waiting lasts 30 minutes;
+    "Zaključi" ends it.
+  - **"Nerazvrščeni (N)"** opens the list.
+  - Device images arrive without a preview. The panel draws one from the
+    original (DICOM too, `ensureThumb()`) and stores it next to the file,
+    once.
+- **"Nerazvrščeni posnetki"** (`ImageInboxDialog.tsx`; amber banner on the
+  patient list and the Rentgeni tab):
+  - Each item shows a preview, what the file says ("V datoteki: Novak Ana,
+    roj. 12. 3. 1980, ID 77") and why it wasn't assigned.
+  - Suggested patients come from the file's name and birth date; the open
+    patient is offered first. There is also a patient search.
+  - Type, date, teeth and description are editable before assigning.
+  - **Dodeli** calls `assign_inbox_image()`, which records the X-ray; the file
+    stays where it is. **Zavrzi** calls `discard_inbox_image()` and deletes
+    the file.
+  - The patient data read from the file is kept only on the inbox row, never
+    on the image.
+- **Storage:** `prepare_patient_image` now allows `<practice>/device/` paths,
+  but only for the service role or inside `assign_inbox_image()`. A file
+  still waiting in the inbox isn't an orphan, so it can't be deleted.
+- **Testing without CLINIVIEW:** `node tools/imaging-helper/make-test-dicom.mjs
+  --name "Novak^Ana" --dob 1980-03-12 --out C:\RTG-izvoz\test.dcm`. It writes
+  a 256 × 256 16-bit file. Leaving out `--name` gives a file with no patient
+  data.
+- **Tenant isolation:** section 4af (devices, sessions and inbox not readable
+  across practices; a device can't be added to another practice; another
+  practice can't be made to wait for X-rays; another practice's inbox items
+  can't be assigned or discarded) — passed 2026-12-01 (149/149).
+- **Not done:**
+  - Launching CLINIVIEW with the patient from the app (VDDS / command-line
+    bridge).
+  - The helper choosing photo vs. X-ray (everything is an X-ray).
+  - Several helpers waiting for different patients at once.
+  - Code-signing the exe.
+
+**Deploy**: `imaging-device --no-verify-jwt` (after migration 077). The
+download link works once `docs/imaging-helper/PrevzemSlik.exe` is on main.
+
 ### Chart printout (A4)
 
 **Status: built, confirmed by Gregor (2026-10-08).** A printer icon right
@@ -6333,7 +6451,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-11-30 (X-rays and photos in the patient record —
+*Last updated: 2026-12-01 (X-ray software helper "Prevzem slik" — Windows
+tray program watching CLINIVIEW's export folder, device keys, waiting for a
+patient's X-rays, DICOM name + birth date matching, "Nerazvrščeni posnetki" —
+migration 077. See "X-ray software helper".)*
+
+*Previous entry: 2026-11-30 (X-rays and photos in the patient record —
 upload, DICOM viewer, compare, phone upload by QR — migration 076. See "X-rays
 and photos".)*
 

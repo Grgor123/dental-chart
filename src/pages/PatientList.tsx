@@ -1,5 +1,7 @@
 import { useUnsignedVisits } from '../hooks/useUnsignedVisits';
 import { useMaterialExpiryAlerts } from '../hooks/useMaterials';
+import { useImageInbox } from '../hooks/useImageInbox';
+import { ImageInboxDialog } from '../components/imaging/ImageInboxDialog';
 import { useMemo, useState, type FormEvent } from 'react';
 import PhoneInput from 'react-phone-number-input';
 import 'react-phone-number-input/style.css';
@@ -72,6 +74,9 @@ export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, on
   const unsignedVisits = useUnsignedVisits();
   // Material packages in stock/open that expired or expire soon (migration 063).
   const expiryAlerts = useMaterialExpiryAlerts();
+  // X-rays from the X-ray PC that matched no patient (migration 077).
+  const imageInbox = useImageInbox();
+  const [inboxOpen, setInboxOpen] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -134,6 +139,18 @@ export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, on
             — odpri zalogo →
           </button>
         )}
+
+        {imageInbox.items.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setInboxOpen(true)}
+            className="rounded border border-[#f0d38a] bg-[#fff8e6] px-3 py-2 text-left text-sm text-[#8a5a00]"
+          >
+            <strong>Nerazvrščeni rentgenski posnetki ({imageInbox.items.length})</strong> — posnetki iz rentgenskega programa, ki jih ni bilo
+            mogoče dodeliti pacientu. Dodeli →
+          </button>
+        )}
+        {inboxOpen && <ImageInboxDialog inbox={imageInbox} onClose={() => setInboxOpen(false)} />}
 
         {unsignedVisits.length > 0 && (
           <details className="rounded border border-[#f0d38a] bg-[#fff8e6] px-3 py-2 text-sm text-[var(--ink,#1c2624)]">

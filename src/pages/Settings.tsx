@@ -12,6 +12,7 @@ import { AuditLogSection } from '../components/settings/AuditLogSection';
 import { IntegrationsSection } from '../components/settings/IntegrationsSection';
 import { OnlineBookingSection } from '../components/settings/OnlineBookingSection';
 import { MaterialsSection } from '../components/settings/MaterialsSection';
+import { ImagingDevicesSection } from '../components/settings/ImagingDevicesSection';
 import { usePracticeContext } from '../contexts/PracticeContext';
 
 interface SettingsProps {
@@ -40,6 +41,8 @@ const SECTIONS = [
   { key: 'soglasja', label: 'Soglasja' },
   { key: 'materiali', label: 'Materiali (MDR)' },
   { key: 'uporabniki', label: 'Uporabniki' },
+  // Owners only: the PCs that send X-rays in (migration 077).
+  { key: 'slikovne-naprave', label: 'Slikovne naprave', ownerOnly: true },
   // Owners only (webhooks send patient contact data out of the app).
   { key: 'integracije', label: 'Integracije', ownerOnly: true },
   // Owners only: who viewed or changed patient data (migration 056).
@@ -87,6 +90,7 @@ export function Settings({ onBack, onSignOut, onNavigateCalendar, onNavigateEmai
               {section === 'soglasja' && <ConsentTemplatesSection />}
               {section === 'materiali' && <MaterialsSection />}
               {section === 'uporabniki' && <PracticeUsersSection />}
+              {section === 'slikovne-naprave' && role === 'owner' && <ImagingDevicesSection />}
               {section === 'integracije' && role === 'owner' && <IntegrationsSection />}
               {section === 'revizija' && role === 'owner' && <AuditLogSection />}
             </div>

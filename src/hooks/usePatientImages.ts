@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { usePracticeContext } from '../contexts/PracticeContext';
-import { extensionOf, mimeOf, type ImageKind, type PreparedFile } from '../lib/imageFiles';
+import { extensionOf, mimeOf, prepareFile, type ImageKind, type PreparedFile } from '../lib/imageFiles';
 
 // One patient's X-rays and photos (patient_images + the private Storage
 // bucket "patient-images", migration 076). Files are never changed or
@@ -74,6 +74,13 @@ export interface UploadLink {
   expiresAt: string;
 }
 
+export interface CaptureSession {
+  id: string;
+  expiresAt: string;
+  /** Who the practice was waiting for before (now closed), if someone else. */
+  replacedPatient: string | null;
+}
+
 export function usePatientImages(patientId: string) {
   const { practiceId } = usePracticeContext();
   const [images, setImages] = useState<PatientImage[]>([]);
@@ -81,6 +88,7 @@ export function usePatientImages(patientId: string) {
   const [error, setError] = useState<string | null>(null);
   // Signed preview URLs by path, reused across reloads while still fresh.
   const thumbCache = useRef(new Map<string, { url: string; until: number }>());
+  const thumbTried = useRef(new Set<string>());
 
   const reload = useCallback(async () => {
     const { data, error: loadError } = await supabase
@@ -249,7 +257,62 @@ export function usePatientImages(patientId: string) {
     await supabase.rpc('close_image_upload_link', { p_link_id: linkId });
   }
 
-  return { images, loading, error, reload, upload, updateDetails, setArchived, originalUrl, createUploadLink, closeUploadLink };
+  /** "Prevzemi iz CLINIVIEW": the practice's next exported X-rays go to this patient (migration 077). */
+  async function startCapture(category: string, teeth: string[]): Promise<{ session?: CaptureSession; error?: string }> {
+    const { data, error: rpcError } = await supabase.rpc('start_image_capture', { p_patient_id: patientId, p_category: category, p_teeth: teeth });
+    if (rpcError) return { error: rpcError.message };
+    const row = (Array.isArray(data) ? data[0] : data) as { id: string; expires_at: string; replaced_patient: string | null } | null;
+    if (!row) return { error: 'Prevzema ni bilo mogoče začeti.' };
+    return { session: { id: row.id, expiresAt: row.expires_at, replacedPatient: row.replaced_patient } };
+  }
+
+  async function closeCapture(sessionId: string): Promise<void> {
+    await supabase.rpc('close_image_capture', { p_session_id: sessionId });
+  }
+
+  /**
+   * Images from a device (or a phone without a preview) arrive without one:
+   * draw it here from the original — DICOM included — and store it next to
+   * the file. Tried once per image per page load.
+   */
+  async function ensureThumb(image: PatientImage): Promise<void> {
+    if (image.thumbPath || thumbTried.current.has(image.id)) return;
+    thumbTried.current.add(image.id);
+    const drawable = image.isDicom || /^image\/(jpeg|png|webp|bmp)$/.test(image.mimeType);
+    if (!drawable || image.sizeBytes > 40 * 1024 * 1024) return;
+    try {
+      const url = await originalUrl(image);
+      if (!url) return;
+      const blob = await (await fetch(url)).blob();
+      const prepared = await prepareFile(new File([blob], image.fileName ?? 'posnetek', { type: image.mimeType }));
+      if (prepared.thumbUrl) URL.revokeObjectURL(prepared.thumbUrl);
+      if (!prepared.thumb) return;
+      const thumbPath = image.storagePath.replace(/\.[^./]+$/, '') + '_thumb.jpg';
+      const { error: upError } = await supabase.storage.from(BUCKET).upload(thumbPath, prepared.thumb, { contentType: 'image/jpeg', upsert: false });
+      // "Already exists": someone else drew it at the same time — use theirs.
+      if (upError && !/exist/i.test(upError.message)) return;
+      await supabase.from('patient_images').update({ thumb_path: thumbPath }).eq('id', image.id).is('thumb_path', null);
+      await reload();
+    } catch {
+      // No preview — the tile keeps its label; the viewer still opens the file.
+    }
+  }
+
+  return {
+    images,
+    loading,
+    error,
+    reload,
+    upload,
+    updateDetails,
+    setArchived,
+    originalUrl,
+    createUploadLink,
+    closeUploadLink,
+    startCapture,
+    closeCapture,
+    ensureThumb,
+  };
 }
 
 export type PatientImagesApi = ReturnType<typeof usePatientImages>;

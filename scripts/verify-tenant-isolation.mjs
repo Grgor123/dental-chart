@@ -908,6 +908,35 @@ async function main() {
     }
   }
 
+  // 4af. Imaging devices (077_imaging_devices.sql) — account 2 can't read
+  // account 1's devices, waiting sessions or unassigned X-rays, add a device to
+  // account 1's practice, make account 1's practice wait for X-rays, or
+  // assign / discard account 1's unassigned X-rays.
+  if (account1PracticeId) {
+    for (const table of ['imaging_devices', 'image_capture_sessions', 'image_inbox']) {
+      const { data: leaked } = await client2.from(table).select('id').eq('practice_id', account1PracticeId).limit(5);
+      check(`account 2 cannot read account 1's ${table}`, !leaked || leaked.length === 0, `${leaked?.length ?? 0} row(s) visible`);
+    }
+    const { error: deviceSpoof } = await client2.from('imaging_devices').insert({
+      practice_id: account1PracticeId,
+      name: 'Verify',
+      key_prefix: 'img_verify',
+      key_hash: '0'.repeat(64),
+    });
+    check("account 2 cannot add a device to account 1's practice", !!deviceSpoof, deviceSpoof ? deviceSpoof.message : 'insert unexpectedly succeeded');
+    if (foreignPatientId) {
+      const { error: captureSpoof } = await client2.rpc('start_image_capture', { p_patient_id: foreignPatientId, p_category: null, p_teeth: [] });
+      check("account 2 cannot start waiting for X-rays for account 1's patient", !!captureSpoof, captureSpoof ? captureSpoof.message : 'call unexpectedly succeeded');
+    }
+    const { data: account1Inbox } = await client1.from('image_inbox').select('id').limit(1).maybeSingle();
+    if (account1Inbox) {
+      const { error: assignSpoof } = await client2.rpc('assign_inbox_image', { p_inbox_id: account1Inbox.id, p_patient_id: foreignPatientId });
+      check("account 2 cannot assign account 1's unassigned X-ray", !!assignSpoof, assignSpoof ? assignSpoof.message : 'call unexpectedly succeeded');
+      const { error: discardSpoof } = await client2.rpc('discard_inbox_image', { p_inbox_id: account1Inbox.id });
+      check("account 2 cannot discard account 1's unassigned X-ray", !!discardSpoof, discardSpoof ? discardSpoof.message : 'call unexpectedly succeeded');
+    }
+  }
+
   // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
   // article on its own invoice (that would move account 1's stock on issue),
   // and can't switch account 1's issuer to "no buyer name".

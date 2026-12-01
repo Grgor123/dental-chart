@@ -1,7 +1,10 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { logPatientAccess } from '../../hooks/useAuditLog';
 import type { PatientImage, PatientImagesApi } from '../../hooks/usePatientImages';
+import { useImageInbox } from '../../hooks/useImageInbox';
 import { categoryLabel, prepareFile, STAGE_LABELS, type ImageKind, type PreparedFile } from '../../lib/imageFiles';
+import { DeviceCaptureDialog } from './DeviceCaptureDialog';
+import { ImageInboxDialog } from './ImageInboxDialog';
 import { ImageUploadDialog } from './ImageUploadDialog';
 import { ImageViewer } from './ImageViewer';
 import { PhoneUploadDialog } from './PhoneUploadDialog';
@@ -9,7 +12,11 @@ import { PhoneUploadDialog } from './PhoneUploadDialog';
 // Patient record → Frame 3 → "Rentgeni" / "Fotografije" (migration 076): the
 // patient's images of that kind, newest first, as a grid of previews. "+ Dodaj"
 // (or drop files here) uploads; "Slikaj s telefonom" opens the QR code;
-// "Galerija" or a click opens the full-screen viewer.
+// "Galerija" or a click opens the full-screen viewer. X-rays also have
+// "Prevzemi iz CLINIVIEW" (the next exports from the X-ray PC come here) and
+// "Nerazvrščeni" — files from the X-ray PC that matched no patient
+// (migration 077). Images that arrived without a preview (from the X-ray PC)
+// get one drawn here, once.
 
 interface PatientImagesPanelProps {
   kind: ImageKind;
@@ -61,13 +68,38 @@ export function PatientImagesPanel({ kind, patientId, patientName, api, selected
   const [preparing, setPreparing] = useState(false);
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [phoneOpen, setPhoneOpen] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const viewLogged = useRef(false);
+  const inbox = useImageInbox();
 
   const ofKind = api.images.filter((i) => i.kind === kind);
   const archivedCount = ofKind.filter((i) => i.archivedAt).length;
   const shown = ofKind.filter((i) => showArchived || !i.archivedAt);
+
+  // Draw missing previews one at a time (ensureThumb tries each image once).
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const missingThumbs = shown
+    .filter((i) => !i.thumbPath)
+    .map((i) => i.id)
+    .join(',');
+  useEffect(() => {
+    if (!missingThumbs) return;
+    let cancelled = false;
+    void (async () => {
+      for (const id of missingThumbs.split(',')) {
+        if (cancelled) return;
+        const image = apiRef.current.images.find((i) => i.id === id);
+        if (image) await apiRef.current.ensureThumb(image);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [missingThumbs]);
 
   async function pickFiles(list: FileList | File[]) {
     const files = Array.from(list).slice(0, 50);
@@ -113,6 +145,20 @@ export function PatientImagesPanel({ kind, patientId, patientName, api, selected
         {kind === 'photo' && (
           <button type="button" className={button} onClick={() => setPhoneOpen(true)}>
             Slikaj s telefonom
+          </button>
+        )}
+        {kind === 'xray' && (
+          <button type="button" className={button} onClick={() => setCaptureOpen(true)}>
+            Prevzemi iz CLINIVIEW
+          </button>
+        )}
+        {kind === 'xray' && inbox.items.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setInboxOpen(true)}
+            className="rounded-full border border-[#f0d38a] bg-[#fff8e6] px-3 py-1 text-xs font-semibold text-[#8a5a00] hover:border-[#8a5a00]"
+          >
+            Nerazvrščeni ({inbox.items.length})
           </button>
         )}
         <button type="button" className={button} disabled={shown.length === 0} onClick={() => shown[0] && openViewer(shown[0].id)}>
@@ -176,6 +222,29 @@ export function PatientImagesPanel({ kind, patientId, patientName, api, selected
         />
       )}
       {phoneOpen && <PhoneUploadDialog kind={kind} patientName={patientName} api={api} onClose={() => setPhoneOpen(false)} />}
+      {captureOpen && (
+        <DeviceCaptureDialog
+          patientName={patientName}
+          api={api}
+          inbox={inbox}
+          selectedTeeth={selectedTeeth}
+          onOpenInbox={() => {
+            setCaptureOpen(false);
+            setInboxOpen(true);
+          }}
+          onClose={() => setCaptureOpen(false)}
+        />
+      )}
+      {inboxOpen && (
+        <ImageInboxDialog
+          inbox={inbox}
+          preferredPatientId={patientId}
+          onAssigned={(assignedTo) => {
+            if (assignedTo === patientId) void api.reload();
+          }}
+          onClose={() => setInboxOpen(false)}
+        />
+      )}
     </div>
   );
 }
