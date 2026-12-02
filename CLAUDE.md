@@ -4396,8 +4396,8 @@ fed from one another in any way; don't conflate them.
 
 ### Phone version for staff (Mobilna različica)
 
-**Status: built and confirmed by Gregor on localhost in the browser's phone
-view (2026-12-01); not yet tried on a real phone (needs the published app).**
+**Status: built, released to main and confirmed by Gregor on a real phone
+(installed from https://dental-chart.pages.dev, 2026-12-02).**
 Feature list rows 102–103 (step 1 of 3 — 2: phone as scanner, 3: messages).
 Why (Gregor): Monika has no receptionist; away from the practice she answers
 the company phone and books on her personal phone. No app for patients (no
