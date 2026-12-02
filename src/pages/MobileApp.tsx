@@ -12,6 +12,7 @@ import { listFreeSlots } from '../lib/nextFreeSlot';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { MobileTimeGrid, MOBILE_GUTTER, type GridSelection } from '../components/mobile/MobileTimeGrid';
 import { MobileBookingForm, type BookingDraft } from '../components/mobile/MobileBookingForm';
+import { MobileScan } from '../components/mobile/MobileScan';
 import {
   bookableHours,
   outsideHoursMessage,
@@ -103,6 +104,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   const { practice, durations } = usePracticeHours();
   const therapists = useMemo(() => allTherapists.filter((t) => !t.archived && isBookable(t)), [allTherapists]);
 
+  const [tab, setTab] = useState<'calendar' | 'scan'>('calendar');
   const [view, setView] = useState<View>(loadView);
   const [selectedDate, setSelectedDate] = useState(() => toDateIso(new Date()));
   // The team member linked to this login (Nastavitve → Ekipa → Uporabniški
@@ -305,6 +307,10 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-white pt-[env(safe-area-inset-top)]">
+      {tab === 'scan' ? (
+        <MobileScan />
+      ) : (
+        <>
       {/* Top bar: menu · free slots · search · today. */}
       <header className="flex flex-none items-center gap-1 px-2 pt-1">
         <IconButton label="Meni" onClick={() => setMenuOpen(true)}>
@@ -442,10 +448,13 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
         )}
       </div>
 
+        </>
+      )}
+
       <nav className="grid flex-none grid-cols-3 border-t border-[var(--line,#ccd6d4)] bg-white pb-[env(safe-area-inset-bottom)]">
-        <NavButton active label="Koledar" icon="calendar" />
+        <NavButton active={tab === 'calendar'} label="Koledar" icon="calendar" onClick={() => setTab('calendar')} />
         <NavButton active={false} label="Sporočila" disabled icon="chat" />
-        <NavButton active={false} label="Skeniraj" disabled icon="scan" />
+        <NavButton active={tab === 'scan'} label="Skeniraj" icon="scan" onClick={() => setTab('scan')} />
       </nav>
 
       {menuOpen && (
@@ -937,7 +946,19 @@ function AppointmentSheet({
   );
 }
 
-function NavButton({ active, label, disabled, icon }: { active: boolean; label: string; disabled?: boolean; icon: 'calendar' | 'chat' | 'scan' }) {
+function NavButton({
+  active,
+  label,
+  disabled,
+  icon,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  disabled?: boolean;
+  icon: 'calendar' | 'chat' | 'scan';
+  onClick?: () => void;
+}) {
   const paths: Record<typeof icon, ReactElement> = {
     calendar: (
       <>
@@ -952,6 +973,7 @@ function NavButton({ active, label, disabled, icon }: { active: boolean; label: 
     <button
       type="button"
       disabled={disabled}
+      onClick={onClick}
       className={`flex flex-col items-center gap-0.5 py-1.5 text-[11px] ${
         active ? 'font-semibold text-[var(--accent,#2e6e62)]' : disabled ? 'text-[#b6c0be]' : 'text-[var(--ink-soft,#45524f)]'
       }`}

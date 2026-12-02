@@ -1382,6 +1382,12 @@ export async function loadWarehousePackages(warehouseId: string): Promise<Map<st
   return map;
 }
 
+/** One article's stock per warehouse (the phone's "Poglej artikel"). */
+export async function loadArticleBalances(articleId: string): Promise<{ warehouseId: string; quantity: number }[]> {
+  const { data } = await supabase.from('stock_balances').select('warehouse_id, quantity').eq('article_id', articleId);
+  return ((data ?? []) as Row[]).map((b) => ({ warehouseId: b.warehouse_id as string, quantity: Number(b.quantity) }));
+}
+
 /** Stock of every article in one warehouse: quantity and value. */
 export async function loadWarehouseBalances(warehouseId: string): Promise<Map<string, { quantity: number; value: number }>> {
   const { data } = await supabase.from('stock_balances').select('article_id, quantity, value').eq('warehouse_id', warehouseId);

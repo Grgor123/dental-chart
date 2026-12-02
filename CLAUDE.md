@@ -126,6 +126,8 @@ src/
       MobileTimeGrid.tsx       # Week / 3-day / Day grid, tap → box with
                                 # start/end handles
       MobileBookingForm.tsx    # "Nov termin" (patient, start → end, rows)
+      MobileScan.tsx           # Skeniraj tab: five jobs in scan/ (Lookup,
+                                # Open, Patient, Receipt, Count) + parts.tsx
     questionnaire/
       HealthQuestionnaire.tsx  # Frame 1's health banner (alerts + the
                                 # "Vprašalnik"/"Pošlji vprašalnik" buttons)
@@ -4441,8 +4443,33 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
 - **Tap an appointment** → bottom panel: Pokliči (`tel:`), Potrjen, Prestavi
   (tap the new time in the grid, confirm; dashed outline marks the old one),
   Odpovej (confirm). The usual change / cancellation emails go out.
-- **Not done**: dragging existing appointments; Sporočila and Skeniraj
-  (greyed "kmalu"); push notifications.
+- **Skeniraj tab** (step 2, feature list row 104, built 2026-12-02 — not yet
+  tried on a real phone): `MobileScan.tsx`, five jobs, each reusing the
+  computer's rules; big camera button + a field for a typed / pasted code or
+  a Bluetooth scanner (`scan/parts.tsx`). `CameraScanner` gained `continuous`
+  (box after box, same code ignored for 2.5 s, vibrates, last result under
+  the picture).
+  - **Poglej artikel** (`LookupMode`): name, codes, this package's LOT /
+    expiry, stock (by LOT, or per warehouse — `loadArticleBalances()`), where
+    it's open, FEFO and below-minimum warnings. Changes nothing.
+  - **Odpri paket** (`OpenMode`): ordinacija chosen once, then StockPanel's
+    opening rules (`openScannedPackage`, `PendingScanCard`); list of what's
+    open there.
+  - **Na pacienta** (`PatientMode`, hidden with MDR off): today's
+    appointments first or search, teeth typed ("36 37"), then the patient
+    record's own `MaterialsPanel` (new `renderScan` prop) on the patient's
+    open visit (`useOpenVisit` — same visit as the chart).
+  - **Prevzem** (`ReceiptMode`): issuer / warehouse / optional supplier,
+    continuous scanning into a DRAFT receipt (ReceiptEditor's rules: LOT /
+    expiry / SN kept, same again = +1, last-purchase price), unknown code →
+    existing article (another producer) or a new one; autosaved; continue a
+    draft. Prices, invoice and posting on the computer.
+  - **Inventura** (`CountMode`): start or continue the count in progress,
+    blind; quantity articles +1 per scan or typed, packages found by LOT / SN;
+    autosaved (`saveCountDraft`); confirming on the computer. The same draft
+    open on the phone and the computer at once: the last save wins.
+- **Not done**: dragging existing appointments; Sporočila (greyed "kmalu");
+  push notifications.
 
 ### SMS appointment reminders and consent (Lertify)
 
@@ -6511,7 +6538,11 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-02 (Phone version for staff — installable web app,
+*Last updated: 2026-12-02, later (Phone Skeniraj tab — Poglej artikel, Odpri
+paket, Na pacienta, Prevzem and Inventura drafts by continuous scanning. See
+"Phone version for staff".)*
+
+*Previous entry: 2026-12-02 (Phone version for staff — installable web app,
 Google-Calendar-like week / 3-day / day calendar, tap-and-drag new
 appointments, Prosti termini, search; desktop and phone week views show only
 the clinic's open days. See "Phone version for staff".)*

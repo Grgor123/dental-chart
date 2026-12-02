@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseUdi, type ParsedUdi } from '../../lib/udi';
 import {
   ensureMaterialProduct,
@@ -51,6 +51,8 @@ export interface MaterialsPanelProps {
   removeUsage: (usage: MaterialUsage) => Promise<{ error?: string }>;
   setUsageTeeth: (id: string, teeth: string[]) => Promise<{ error?: string }>;
   loadError?: string | null;
+  /** The phone (Skeniraj → Na pacienta) draws its own big scan button. */
+  renderScan?: (onScan: (text: string) => void, disabled: boolean) => ReactNode;
 }
 
 const teethLabel = (teeth: string[]) => (teeth.length ? `Zob ${teeth.join(', ')}` : 'Brez zoba');
@@ -64,6 +66,7 @@ export function MaterialsPanel({
   removeUsage,
   setUsageTeeth,
   loadError,
+  renderScan,
 }: MaterialsPanelProps) {
   const { practiceId } = usePracticeContext();
   const { rooms: allRooms } = useRooms();
@@ -256,14 +259,18 @@ export function MaterialsPanel({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <ScanField
-          ref={scanRef}
-          disabled={!visitId || busy || !!pending}
-          placeholder="Nov paket ali implantat: skenirajte kodo UDI …"
-          onScan={(text) => void handleScan(text)}
-        />
-      </div>
+      {renderScan ? (
+        renderScan((text) => void handleScan(text), !visitId || busy || !!pending)
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <ScanField
+            ref={scanRef}
+            disabled={!visitId || busy || !!pending}
+            placeholder="Nov paket ali implantat: skenirajte kodo UDI …"
+            onScan={(text) => void handleScan(text)}
+          />
+        </div>
+      )}
 
       {loadError && <p className="text-xs text-[var(--danger,#b3261e)]">Materialov ni mogoče naložiti: {loadError}</p>}
       {error && <p className="text-xs text-[var(--danger,#b3261e)]">{error}</p>}
