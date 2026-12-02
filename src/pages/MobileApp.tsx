@@ -13,6 +13,7 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { MobileTimeGrid, MOBILE_GUTTER, type GridSelection } from '../components/mobile/MobileTimeGrid';
 import { MobileBookingForm, type BookingDraft } from '../components/mobile/MobileBookingForm';
 import { MobileScan } from '../components/mobile/MobileScan';
+import { MobileMessages } from '../components/mobile/MobileMessages';
 import {
   bookableHours,
   outsideHoursMessage,
@@ -104,7 +105,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   const { practice, durations } = usePracticeHours();
   const therapists = useMemo(() => allTherapists.filter((t) => !t.archived && isBookable(t)), [allTherapists]);
 
-  const [tab, setTab] = useState<'calendar' | 'scan'>('calendar');
+  const [tab, setTab] = useState<'calendar' | 'messages' | 'scan'>('calendar');
   const [view, setView] = useState<View>(loadView);
   const [selectedDate, setSelectedDate] = useState(() => toDateIso(new Date()));
   // The team member linked to this login (Nastavitve → Ekipa → Uporabniški
@@ -309,6 +310,8 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-white pt-[env(safe-area-inset-top)]">
       {tab === 'scan' ? (
         <MobileScan />
+      ) : tab === 'messages' ? (
+        <MobileMessages />
       ) : (
         <>
       {/* Top bar: menu · free slots · search · today. */}
@@ -453,7 +456,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
 
       <nav className="grid flex-none grid-cols-3 border-t border-[var(--line,#ccd6d4)] bg-white pb-[env(safe-area-inset-bottom)]">
         <NavButton active={tab === 'calendar'} label="Koledar" icon="calendar" onClick={() => setTab('calendar')} />
-        <NavButton active={false} label="Sporočila" disabled icon="chat" />
+        <NavButton active={tab === 'messages'} label="Sporočila" icon="chat" onClick={() => setTab('messages')} />
         <NavButton active={tab === 'scan'} label="Skeniraj" icon="scan" onClick={() => setTab('scan')} />
       </nav>
 

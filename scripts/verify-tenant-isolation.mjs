@@ -937,6 +937,27 @@ async function main() {
     }
   }
 
+  // 4ag. Hand-written messages (078_patient_messages.sql) — account 2 can't
+  // read account 1's messages or write one into account 1's practice. (The
+  // send function itself isn't called with account 1's patient here: if it
+  // were broken, a real SMS would go out — it reads the patient through the
+  // caller's RLS, the same rule the read check below proves.)
+  if (account1PracticeId) {
+    const { data: leakedMessages } = await client2.from('patient_messages').select('id').eq('practice_id', account1PracticeId).limit(5);
+    check("account 2 cannot read account 1's patient_messages", !leakedMessages || leakedMessages.length === 0, `${leakedMessages?.length ?? 0} row(s) visible`);
+    if (foreignPatientId) {
+      const { error: messageSpoof } = await client2.from('patient_messages').insert({
+        practice_id: account1PracticeId,
+        patient_id: foreignPatientId,
+        channel: 'sms',
+        address: '+38600000000',
+        body: 'Verify',
+        status: 'sent',
+      });
+      check("account 2 cannot write a message into account 1's practice", !!messageSpoof, messageSpoof ? messageSpoof.message : 'insert unexpectedly succeeded');
+    }
+  }
+
   // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
   // article on its own invoice (that would move account 1's stock on issue),
   // and can't switch account 1's issuer to "no buyer name".

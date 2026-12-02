@@ -47,6 +47,7 @@ import { describeToothRecord } from '../lib/describeToothRecord';
 import { MaterialsPanel } from '../components/materials/MaterialsPanel';
 import { materialLabel, useMaterialSettings, usePatientMaterials } from '../hooks/useMaterials';
 import { APPOINTMENT_STATUS_META } from '../lib/appointmentStatus';
+import { SendMessageBox } from '../components/messages/SendMessageBox';
 import type { Surface, ToothStatus, EndoStage, PocketDepths, GumMargin, BleedingPoints } from '../types/dental';
 
 // Every quadrant's own FDI order, left-to-right as displayed — the same
@@ -1379,6 +1380,9 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
       )}
       {infoTab === 'sporocila' && (
         <div className="flex min-h-0 flex-1 flex-col gap-2">
+          <div className="flex-none">
+            <SendMessageBox compact patient={{ ...patientDraft, patientId }} onSent={() => patientMessages.reload()} />
+          </div>
           <div className="flex flex-none gap-1">
             {(
               [
@@ -1430,10 +1434,10 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                           <span className={`flex-none font-semibold ${MESSAGE_TONE_CLASSES[m.tone]}`}>{m.status}</span>
                         </div>
                         {m.note && <p className="mt-1 text-xs text-[var(--ink-soft,#45524f)]">{m.note}</p>}
-                        {m.channel === 'sms' && m.text && (
+                        {m.text && (m.channel === 'sms' || !m.text.trimStart().startsWith('<')) && (
                           <p className="mt-1.5 whitespace-pre-wrap break-words rounded bg-white p-2 text-xs text-[var(--ink,#1c2624)]">{m.text}</p>
                         )}
-                        {m.channel === 'email' && m.text && (
+                        {m.channel === 'email' && m.text && m.text.trimStart().startsWith('<') && (
                           <button
                             type="button"
                             onClick={() => setOpenEmail(m)}

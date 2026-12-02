@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`077_imaging_devices.sql` — all confirmed run (016–019 are the
+`079_email_replies.sql` — all confirmed run except 079 (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -630,9 +630,10 @@ predračun, see "Treatment plans and predračun"; 062 milk teeth, see
 traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
 and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 "Skladišče"; 076 X-rays and photos, see "X-rays and photos"; 077 the X-ray
-software helper, see "X-ray software helper"). `supabase/schema.sql`
+software helper, see "X-ray software helper"; 078–079 hand-written messages
+and email replies, see "Hand-written messages and replies"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(077 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(079 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3211,6 +3212,60 @@ chronological list).
   `send-appointment-change-email`, `send-post-visit-emails`,
   `send-recall-emails`, `send-appointment-reminders`, `request-sms-consent`.
 
+### Hand-written messages and replies (Novo sporočilo)
+
+**Status: sending built, deployed and confirmed by Gregor (2026-12-02 — an
+email and an SMS both delivered); email replies built, waiting for the AWS
+setup (migration 079 not yet run).** Feature list row 105 (phone step 3).
+Gregor's choices: SMS to anyone with a phone unless they declined SMS (a
+message written by staff is like a phone call); on the computer and the
+phone; email replies into the app; SMS replies: asked Lertify.
+
+- **Sending** (`SendMessageBox.tsx`, at the top of the patient record's
+  Sporočila tab and the phone's patient view; `sendPatientMessage()` in
+  `usePatientMessages.ts` → Edge Function `send-patient-message`, JWT on):
+  SMS / E-pošta, text (subject optional for email), character + SMS count.
+  The function reads the patient through the user's RLS, refuses an SMS to
+  `sms_consent_status = 'declined'` and an email to `email_opt_out`, records
+  who sent it.
+  - **SMS** via Lertify, sender `+38668679415` (a real number registered
+    with Lertify — patients' replies arrive on that phone, not in the app);
+    `isUnicode` only when the text has non-GSM characters (č/š/ž). Logged in
+    `patient_messages` (migration 078); `lertify-delivery-webhook` also
+    updates its `delivery_status`.
+  - **Email** via SES from the practice's identity, `renderPlainEmail`,
+    logged in `email_log` as `patient_message` (+ `sent_by_name`); never in a
+    webhook's email types.
+- **History**: "Napisano ročno (name)" with the text and delivery status;
+  incoming replies "Odgovor pacienta" as plain text; Realtime on
+  `patient_messages`.
+- **Phone → Sporočila** (`MobileMessages.tsx`): "Zadnja sporočila" across
+  patients (`useRecentMessages`), search by name or phone, a patient's view
+  with Pokliči, the send box and the history.
+- **Email replies** (migration 079, `ses-inbound-email`, `--no-verify-jwt`):
+  with the secret `REPLY_DOMAIN` set, a hand-written email's Reply-To is
+  `odgovor+<patients.reply_token>@REPLY_DOMAIN` (else the practice's contact
+  address, as before). SES receiving (eu-central-1) → S3 bucket + SNS topic →
+  the function: checks the SNS signature (node-forge, certificate host
+  `sns.<region>.amazonaws.com`) and `SES_INBOUND_TOPIC_ARN`, drops spam /
+  virus / unknown tokens / repeats, parses MIME (postal-mime), keeps the new
+  text without the quoted original (`stripQuoted()`: "> …", "On … wrote:",
+  "V … napisal(a):", Outlook "Od: / Poslano:" — tested on Gmail SL / EN and
+  Outlook), stores it (`direction 'in'`, `status 'received'`), deletes the
+  S3 copy, and forwards a copy with attachments to the practice's reply
+  address (Reply-To = the patient). Attachments aren't stored in the app.
+- **Setup still to do** (Gregor): migration 079; MX record
+  `odgovori.zobozdravstvogoslar.si` → `10 inbound-smtp.eu-central-1.amazonaws.com`;
+  SNS topic; SES receipt rule (recipient the subdomain, scanning on, action
+  S3 bucket + that topic); IAM `s3:GetObject` / `s3:DeleteObject` for
+  `dental-charting-ses-sender`; secrets `REPLY_DOMAIN`,
+  `SES_INBOUND_TOPIC_ARN`; deploy `ses-inbound-email` and
+  `send-patient-message`; HTTPS subscription of the topic to the function.
+- **SMS replies**: Lertify asked (2026-12-02) whether incoming SMS can also
+  go to a webhook; until then they stay on the phone.
+- **Tenant isolation**: section 4ag (another practice's messages not
+  readable / writable) — not yet run.
+
 ### Voice entry (Glasovni vnos)
 
 **Status: built and tested by Gregor (2026-10-19 … 21) — "pretty solid now";
@@ -4468,8 +4523,8 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
     blind; quantity articles +1 per scan or typed, packages found by LOT / SN;
     autosaved (`saveCountDraft`); confirming on the computer. The same draft
     open on the phone and the computer at once: the last save wins.
-- **Not done**: dragging existing appointments; Sporočila (greyed "kmalu");
-  push notifications.
+- **Sporočila tab** (step 3): see "Hand-written messages and replies".
+- **Not done**: dragging existing appointments; push notifications.
 
 ### SMS appointment reminders and consent (Lertify)
 
@@ -6538,7 +6593,11 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-02, later (Phone Skeniraj tab — Poglej artikel, Odpri
+*Last updated: 2026-12-02, evening (Hand-written SMS / email to a patient on
+the computer and the phone, phone Sporočila tab, email replies into the app —
+migrations 078–079. See "Hand-written messages and replies".)*
+
+*Previous entry: 2026-12-02, later (Phone Skeniraj tab — Poglej artikel, Odpri
 paket, Na pacienta, Prevzem and Inventura drafts by continuous scanning. See
 "Phone version for staff".)*
 

@@ -8793,3 +8793,60 @@ create policy patient_images_objects_delete on storage.objects for delete to aut
     )
   );
 
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/078_patient_messages.sql.
+-- ---------------------------------------------------------------------------
+alter table public.email_log drop constraint if exists email_log_email_type_check;
+alter table public.email_log add constraint email_log_email_type_check check (email_type in (
+  'appointment_confirmation', 'appointment_reminder', 'appointment_cancelled', 'appointment_rescheduled',
+  'post_visit', 'recall', 'health_questionnaire', 'invoice', 'aftercare', 'marketing_consent', 'patient_consent',
+  'treatment_plan', 'patient_message'
+));
+-- Who typed a hand-written email (shown in the history).
+alter table public.email_log add column if not exists sent_by_name text;
+
+create table public.patient_messages (
+  id uuid primary key default gen_random_uuid(),
+  practice_id uuid not null references public.practices(id),
+  patient_id uuid not null references public.patients(id) on delete cascade,
+  channel text not null check (channel in ('sms', 'email')),
+  direction text not null default 'out' check (direction in ('out', 'in')),
+  -- Phone number or email address (the patient's, as used).
+  address text not null,
+  subject text,
+  body text not null check (length(body) between 1 and 5000),
+  status text not null check (status in ('sent', 'failed', 'received')),
+  -- Lertify's delivery report: SENT / DELIVERED / FAILED / REJECTED / UNKNOWN / CANCELLED.
+  delivery_status text,
+  provider_message_id text,
+  error_message text,
+  sent_by uuid,
+  sent_by_name text,
+  created_at timestamptz not null default now()
+);
+create index patient_messages_patient_idx on public.patient_messages(patient_id, created_at desc);
+create index patient_messages_practice_idx on public.patient_messages(practice_id, created_at desc);
+create index patient_messages_provider_idx on public.patient_messages(provider_message_id) where provider_message_id is not null;
+
+alter table public.patient_messages enable row level security;
+create policy patient_messages_select on public.patient_messages for select
+  using (practice_id = public.current_practice_id());
+-- No write policies: only the send-patient-message function (service role)
+-- and the delivery webhook write.
+
+-- Patient data: changes go to the audit log like the other patient tables.
+create trigger audit_patient_messages
+  after insert or update or delete on public.patient_messages
+  for each row execute function public.audit_row_change();
+
+-- Live in the Sporočila tab (RLS applies to Realtime too).
+alter publication supabase_realtime add table public.patient_messages;
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/079_email_replies.sql.
+-- ---------------------------------------------------------------------------
+alter table public.patients add column if not exists reply_token text;
+update public.patients set reply_token = substr(replace(gen_random_uuid()::text, '-', ''), 1, 24) where reply_token is null;
+alter table public.patients alter column reply_token set default substr(replace(gen_random_uuid()::text, '-', ''), 1, 24);
+alter table public.patients alter column reply_token set not null;
+create unique index if not exists patients_reply_token_idx on public.patients(reply_token);

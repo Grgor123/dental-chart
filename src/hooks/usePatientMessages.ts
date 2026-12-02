@@ -59,7 +59,13 @@ function dateTime(iso: string): string {
 function emailToMessage(row: Row): PatientMessage {
   const type = row.email_type as string;
   const label =
-    type === 'marketing_consent' ? 'Prošnja za soglasje' : type in TEMPLATE_DEFS ? TEMPLATE_DEFS[type as TemplateKey].label : 'E-pošta';
+    type === 'patient_message'
+      ? `Napisano ročno${row.sent_by_name ? ` (${row.sent_by_name as string})` : ''}`
+      : type === 'marketing_consent'
+        ? 'Prošnja za soglasje'
+        : type in TEMPLATE_DEFS
+          ? TEMPLATE_DEFS[type as TemplateKey].label
+          : 'E-pošta';
   const status = EMAIL_STATUS[row.status as string] ?? EMAIL_STATUS.sent;
   return {
     id: `email-${row.id as string}`,
@@ -96,6 +102,29 @@ function reminderToMessage(row: Row): PatientMessage {
   };
 }
 
+/** A message written by hand (migration 078) — an SMS sent, or later an email reply received. */
+function handMessageToMessage(row: Row): PatientMessage {
+  const incoming = row.direction === 'in';
+  const delivery =
+    row.status === 'failed'
+      ? { label: 'Pošiljanje ni uspelo', tone: 'error' as MessageTone }
+      : (SMS_DELIVERY[(row.delivery_status as string | null) ?? 'SENT'] ?? SMS_DELIVERY.SENT);
+  return {
+    id: `hand-${row.id as string}`,
+    channel: row.channel === 'email' ? 'email' : 'sms',
+    sentAt: row.created_at as string,
+    title: incoming
+      ? `Odgovor pacienta${row.subject ? `: ${row.subject as string}` : ''}`
+      : `Napisano ročno${row.sent_by_name ? ` (${row.sent_by_name as string})` : ''}`,
+    recipient: row.address as string,
+    status: incoming ? 'Prejeto' : delivery.label,
+    tone: incoming ? 'ok' : delivery.tone,
+    note: null,
+    // Plain text: shown inline like an SMS.
+    text: row.body as string,
+  };
+}
+
 function consentToMessage(row: Row, phone: string | null): PatientMessage {
   const granted = row.granted_at as string | null;
   return {
@@ -119,7 +148,7 @@ export function usePatientMessages(patientId: string, phone: string | null, live
   const reload = useCallback(async () => {
     const load = (withText: boolean) => {
       // Typed as plain strings so the query builder doesn't try to parse them.
-      const emailCols: string = `id, email_type, recipient_email, subject, status, error_message, sent_at${withText ? ', body_html' : ''}`;
+      const emailCols: string = `id, email_type, recipient_email, subject, status, error_message, sent_at${withText ? ', body_html, sent_by_name' : ''}`;
       const reminderCols: string = `id, sent_at, status, replied_at, delivery_status, patient_phone${withText ? ', message_text' : ''}, appointments!inner(patient_id, starts_at)`;
       const consentCols: string = `id, requested_at, granted_at${withText ? ', message_text' : ''}`;
       return Promise.all([
@@ -142,6 +171,11 @@ export function usePatientMessages(patientId: string, phone: string | null, live
     if ([emails, reminders, consents].some((r) => r.error?.code === '42703')) {
       [emails, reminders, consents] = await load(false);
     }
+    // Hand-written messages (migration 078) — missing table = none yet.
+    const hand = await supabase
+      .from('patient_messages')
+      .select('id, channel, direction, address, subject, body, status, delivery_status, sent_by_name, created_at')
+      .eq('patient_id', patientId);
     const firstError = emails.error ?? reminders.error ?? consents.error;
     if (firstError) {
       setError(firstError.message);
@@ -152,6 +186,7 @@ export function usePatientMessages(patientId: string, phone: string | null, live
       ...((emails.data ?? []) as unknown as Row[]).map(emailToMessage),
       ...((reminders.data ?? []) as unknown as Row[]).map(reminderToMessage),
       ...((consents.data ?? []) as unknown as Row[]).map((row) => consentToMessage(row, phone)),
+      ...(hand.error ? [] : ((hand.data ?? []) as unknown as Row[]).map(handMessageToMessage)),
     ].sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
     setMessages(all);
     setError(null);
@@ -179,6 +214,7 @@ export function usePatientMessages(patientId: string, phone: string | null, live
       .channel(`patient-messages-${patientId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'email_log', filter: `patient_id=eq.${patientId}` }, soon)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'patient_sms_consents', filter: `patient_id=eq.${patientId}` }, soon)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'patient_messages', filter: `patient_id=eq.${patientId}` }, soon)
       // No patient column here (it hangs off the appointment), so any change
       // in the practice reloads — rare, and harmless.
       .on('postgres_changes', { event: '*', schema: 'public', table: 'appointment_reminders' }, soon)
@@ -204,4 +240,101 @@ export function usePatientMessages(patientId: string, phone: string | null, live
 
 export function formatMessageTime(iso: string): string {
   return dateTime(iso);
+}
+
+/** Sends a message written by hand (send-patient-message, migration 078). */
+export async function sendPatientMessage(input: {
+  patientId: string;
+  channel: MessageChannel;
+  text: string;
+  subject?: string;
+}): Promise<{ error?: string }> {
+  const { data, error } = await supabase.functions.invoke('send-patient-message', { body: input });
+  if (error) {
+    // The function's own message (e.g. "Pacient ne želi prejemati SMS-ov.").
+    const context = (error as { context?: Response }).context;
+    const detail = context ? await context.json().catch(() => null) : null;
+    return { error: (detail as { error?: string } | null)?.error ?? 'Sporočila ni bilo mogoče poslati.' };
+  }
+  const result = data as { error?: string } | null;
+  return result?.error ? { error: result.error } : {};
+}
+
+/** One of the latest messages across all patients (the phone's Sporočila list). */
+export interface RecentMessage {
+  id: string;
+  patientId: string;
+  patientName: string;
+  channel: MessageChannel;
+  sentAt: string;
+  title: string;
+}
+
+export function useRecentMessages(limit = 40) {
+  const [items, setItems] = useState<RecentMessage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      supabase
+        .from('email_log')
+        .select('id, patient_id, email_type, subject, sent_at, patients(first_name, last_name)')
+        .not('patient_id', 'is', null)
+        .order('sent_at', { ascending: false })
+        .limit(limit),
+      supabase
+        .from('patient_messages')
+        .select('id, patient_id, channel, direction, created_at, body, patients(first_name, last_name)')
+        .order('created_at', { ascending: false })
+        .limit(limit),
+    ]).then(([emails, hand]) => {
+      if (cancelled) return;
+      const name = (row: Row) => {
+        const p = row.patients as { first_name: string; last_name: string } | null;
+        return p ? `${p.last_name} ${p.first_name}` : '';
+      };
+      const emailItems: RecentMessage[] = ((emails.data ?? []) as unknown as Row[]).map((row) => ({
+        id: `email-${row.id as string}`,
+        patientId: row.patient_id as string,
+        patientName: name(row),
+        channel: 'email',
+        sentAt: row.sent_at as string,
+        title:
+          row.email_type === 'patient_message'
+            ? (row.subject as string)
+            : row.email_type === 'marketing_consent'
+              ? 'Prošnja za soglasje'
+              : (TEMPLATE_DEFS[row.email_type as TemplateKey]?.label ?? (row.subject as string)),
+      }));
+      const handItems: RecentMessage[] = (hand.error ? [] : ((hand.data ?? []) as unknown as Row[])).map((row) => ({
+        id: `hand-${row.id as string}`,
+        patientId: row.patient_id as string,
+        patientName: name(row),
+        channel: row.channel === 'email' ? 'email' : 'sms',
+        sentAt: row.created_at as string,
+        title: `${row.direction === 'in' ? 'Odgovor: ' : ''}${(row.body as string).slice(0, 80)}`,
+      }));
+      setItems(
+        [...emailItems, ...handItems].sort((a, b) => Date.parse(b.sentAt) - Date.parse(a.sentAt)).slice(0, limit)
+      );
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [limit, version]);
+
+  // Back on the phone after a while: refresh.
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden) reload();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [reload]);
+
+  return { items, loading, reload };
 }

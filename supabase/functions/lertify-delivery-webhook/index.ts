@@ -33,6 +33,12 @@ Deno.serve(async (req) => {
   // message (e.g. SENT, then later DELIVERED).
   const { error } = await supabase.from('appointment_reminders').update({ delivery_status: status }).eq('lertify_message_id', messageId);
   if (error) return new Response(`Update failed: ${error.message}`, { status: 500 });
+  // A hand-written SMS (migration 078). Before the migration the table
+  // doesn't exist — ignore that error.
+  const { error: messageError } = await supabase.from('patient_messages').update({ delivery_status: status }).eq('provider_message_id', messageId);
+  if (messageError && messageError.code !== '42P01' && messageError.code !== 'PGRST205') {
+    return new Response(`Update failed: ${messageError.message}`, { status: 500 });
+  }
 
   return new Response('OK', { status: 200 });
 });
