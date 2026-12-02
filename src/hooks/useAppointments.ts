@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { findNextFreeSlot, type BusyInterval } from '../lib/nextFreeSlot';
+import { findNextFreeSlot, listFreeSlots, type BusyInterval, type FreeDay } from '../lib/nextFreeSlot';
 import type { PracticeSchedule, Schedule } from '../lib/workingHours';
 
 // Native scheduling calendar — supabase/migrations/013_add_appointments.sql.
@@ -197,6 +197,74 @@ export function useNextFreeSlot(
   }, [therapistId, durationMinutes, fromIso, enabled, schedule, practice]);
 
   return { slot, loading };
+}
+
+/** A therapist's booked intervals in [from, until) — cancelled and no-show
+ *  appointments don't block. Without a therapist, every appointment counts
+ *  (a clinic with no team set up). `exceptId` leaves out the appointment
+ *  being moved. */
+async function loadBusy(therapistId: string | null, from: Date, until: Date, exceptId?: string): Promise<BusyInterval[] | { error: string }> {
+  let query = supabase
+    .from('appointments')
+    .select('id, starts_at, ends_at')
+    .not('status', 'in', '(cancelled,no_show)')
+    .gt('ends_at', from.toISOString())
+    .lt('starts_at', until.toISOString());
+  if (therapistId) query = query.eq('therapist_id', therapistId);
+  const { data, error } = await query;
+  if (error) return { error: error.message };
+  return (data ?? [])
+    .filter((r) => r.id !== exceptId)
+    .map((r) => ({ start: new Date(r.starts_at as string).getTime(), end: new Date(r.ends_at as string).getTime() }));
+}
+
+/** Is [startsAt, endsAt) still free for the therapist? Checked right before
+ *  saving from the phone, since the list may be a few minutes old. */
+export async function isSlotStillFree(therapistId: string | null, startsAt: Date, endsAt: Date, exceptId?: string): Promise<boolean> {
+  const busy = await loadBusy(therapistId, startsAt, endsAt, exceptId);
+  return !('error' in busy) && busy.length === 0;
+}
+
+/** Phone "Prosti termini": the free slots of `days` days from `fromIso`
+ *  (never before now) — see listFreeSlots() in lib/nextFreeSlot.ts. */
+export function useFreeSlots(
+  therapistId: string | null,
+  durationMinutes: number,
+  fromIso: string,
+  days: number,
+  schedule?: Schedule,
+  practice?: PracticeSchedule,
+  exceptAppointmentId?: string
+) {
+  const [freeDays, setFreeDays] = useState<FreeDay[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const from = new Date(Math.max(Date.now(), new Date(`${fromIso}T00:00:00`).getTime()));
+    const until = new Date(`${fromIso}T00:00:00`);
+    until.setDate(until.getDate() + days + 1);
+    setLoading(true);
+    loadBusy(therapistId, from, until, exceptAppointmentId).then((busy) => {
+      if (cancelled) return;
+      if ('error' in busy) {
+        setError(busy.error);
+        setLoading(false);
+        return;
+      }
+      setError(null);
+      setFreeDays(listFreeSlots(from, days, durationMinutes, busy, schedule, practice, !!therapistId));
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [therapistId, durationMinutes, fromIso, days, schedule, practice, exceptAppointmentId, version]);
+
+  return { freeDays, loading, error, reload };
 }
 
 export function useAppointmentsForRange(startIso: string, endIsoExclusive: string) {

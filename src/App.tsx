@@ -16,6 +16,7 @@ import { PatientPageMockup } from './pages/PatientPageMockup';
 import { PracticeProvider, usePracticeContext } from './contexts/PracticeContext';
 import { AppNavContext } from './contexts/AppNavContext';
 import { Warehouse } from './pages/Warehouse';
+import { MobileApp } from './pages/MobileApp';
 import type { PatientListItem } from './hooks/usePatients';
 
 // TEMPORARY: dev-only routing for StatusShowcase/PatientPageMockup, driven
@@ -86,8 +87,36 @@ function App() {
 // (supabase/migrations/011_add_multi_tenancy.sql) — PracticeProvider above
 // resolves which one that is. Split out from App() so this can read
 // usePracticeContext() (only valid inside the provider it's wrapped in).
+// Phone version for staff (MobileApp.tsx, Gregor 2026-12-01): opens on a
+// narrow screen or from the installed app (manifest start_url "/?mobile"),
+// unless "Polna različica" was chosen on this device. Per browser, not
+// practice data — localStorage, wrapped in try/catch like the calendar's view.
+const MOBILE_PREF_KEY = 'dentalChart.mobileVersion';
+function initialMobile(): boolean {
+  try {
+    if (new URLSearchParams(window.location.search).has('mobile')) {
+      const pref = localStorage.getItem(MOBILE_PREF_KEY);
+      return pref !== 'desktop';
+    }
+    const pref = localStorage.getItem(MOBILE_PREF_KEY);
+    if (pref === 'mobile') return true;
+    if (pref === 'desktop') return false;
+  } catch {
+    // no storage — fall back to the screen width
+  }
+  return window.matchMedia('(max-width: 767px)').matches;
+}
+function storeMobilePref(mobile: boolean) {
+  try {
+    localStorage.setItem(MOBILE_PREF_KEY, mobile ? 'mobile' : 'desktop');
+  } catch {
+    // ignore
+  }
+}
+
 function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   const { loading, error } = usePracticeContext();
+  const [mobile, setMobile] = useState(initialMobile);
   const [route, setRoute] = useState<Route>({ page: 'list' });
   // Bumped by every menu navigation and used as the page's key, so clicking
   // the section you're already in starts it afresh (cleared search, today's
@@ -106,6 +135,24 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
 
   if (loading) return null;
   if (error) return <p className="p-6 text-sm text-[var(--danger,#b3261e)]">{error}</p>;
+
+  if (mobile) {
+    return (
+      <MobileApp
+        onSignOut={onSignOut}
+        onFullVersion={() => {
+          storeMobilePref(false);
+          setMobile(false);
+        }}
+      />
+    );
+  }
+  const goMobile = () =>
+    confirmLeave(() => {
+      leaveGuard.current = null;
+      storeMobilePref(true);
+      setMobile(true);
+    });
 
   function selectPatient(patient: PatientListItem, patientLabel: string) {
     setRoute({ page: 'chart', patientId: patient.patientId, patientLabel, patient });
@@ -128,7 +175,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
     setRoute((from) => ({ page: 'invoice', invoiceId, returnTo: from.page === 'invoice' ? from.returnTo : from, sale: options?.sale }));
 
   return (
-    <AppNavContext.Provider value={{ goWarehouse, openInvoice, setLeaveGuard, confirmLeave }}>
+    <AppNavContext.Provider value={{ goWarehouse, openInvoice, setLeaveGuard, confirmLeave, goMobile }}>
       {page()}
       {pendingLeave && (
         <ConfirmDialog

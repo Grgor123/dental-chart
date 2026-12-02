@@ -149,7 +149,8 @@ export function usePatients() {
     async (input: {
       firstName: string;
       lastName: string;
-      dob: string;
+      /** Optional — a phone booking may not know it yet (patients.dob nullable since 050). */
+      dob?: string;
       sex?: Patient['sex'];
       phone?: string;
       email?: string;
@@ -170,7 +171,7 @@ export function usePatients() {
           practice_id: practiceId,
           first_name: input.firstName,
           last_name: input.lastName,
-          dob: input.dob,
+          dob: input.dob || null,
           sex: input.sex ?? null,
           phone: input.phone || null,
           email: input.email || null,

@@ -48,3 +48,52 @@ export function findNextFreeSlot(
   }
   return null;
 }
+
+export interface FreeDay {
+  date: string; // YYYY-MM-DD
+  slots: Date[];
+}
+
+/** Phone "Prosti termini" (Gregor, 2026-12-01): every start in the bookable
+ *  hours of `days` days from `from` where `durationMinutes` fits around the
+ *  busy intervals. Candidates are the quarter hours from each period's start
+ *  plus the end of each appointment (so a slot right after an appointment
+ *  ending at 10:20 is offered too). Days without a free slot are left out. */
+export function listFreeSlots(
+  from: Date,
+  days: number,
+  durationMinutes: number,
+  busy: BusyInterval[],
+  schedule?: Schedule,
+  practice?: PracticeSchedule,
+  withTherapist = true,
+  gridMinutes = 15
+): FreeDay[] {
+  const duration = durationMinutes * 60000;
+  const fromMs = roundUpToStep(from.getTime());
+  const day = new Date(from);
+  day.setHours(0, 0, 0, 0);
+  const result: FreeDay[] = [];
+  for (let i = 0; i < days; i++, day.setDate(day.getDate() + 1)) {
+    const starts = new Set<number>();
+    for (const period of bookableHours(schedule, toDateIso(day), practice, withTherapist).periods) {
+      const periodStart = new Date(day).setHours(0, period.startMin, 0, 0);
+      const periodEnd = new Date(day).setHours(0, period.endMin, 0, 0);
+      const candidates: number[] = [];
+      for (let t = periodStart; t + duration <= periodEnd; t += gridMinutes * 60000) candidates.push(t);
+      for (const b of busy) {
+        const t = roundUpToStep(b.end);
+        if (t >= periodStart && t + duration <= periodEnd) candidates.push(t);
+      }
+      for (const t of candidates) {
+        if (t < fromMs) continue;
+        if (busy.some((b) => b.start < t + duration && b.end > t)) continue;
+        starts.add(t);
+      }
+    }
+    if (starts.size > 0) {
+      result.push({ date: toDateIso(day), slots: [...starts].sort((a, b) => a - b).map((t) => new Date(t)) });
+    }
+  }
+  return result;
+}

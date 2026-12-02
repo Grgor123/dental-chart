@@ -13,6 +13,8 @@ export interface AppNav {
   setLeaveGuard?: (guard: (() => boolean) | null) => void;
   /** Runs `action` at once, or after the user confirms leaving unsaved changes. */
   confirmLeave?: (action: () => void) => void;
+  /** Switches to the phone version (MobileApp.tsx). */
+  goMobile?: () => void;
 }
 
 export const AppNavContext = createContext<AppNav>({});

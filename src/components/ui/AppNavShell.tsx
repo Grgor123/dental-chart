@@ -92,6 +92,7 @@ export function AppNavShell({
 }: AppNavShellProps) {
   const nav = useAppNav();
   const goWarehouse = onNavigateWarehouse ?? nav.goWarehouse;
+  const goMobile = nav.goMobile;
   return (
     <div className="flex w-full flex-col">
       <div className="flex items-center justify-between bg-[#5CE1E6] px-4 py-2">
@@ -108,6 +109,15 @@ export function AppNavShell({
           </button>
         </div>
         <div className="flex items-center gap-3">
+          {goMobile && (
+            <button
+              type="button"
+              onClick={goMobile}
+              className="rounded-full px-3 py-1 text-sm font-medium text-white hover:bg-white/10 md:hidden"
+            >
+              Telefonska različica
+            </button>
+          )}
           <span className="text-sm text-white">Uporabnik: {userLabel}</span>
           <button
             type="button"

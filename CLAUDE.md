@@ -122,6 +122,10 @@ src/
                                 # day to jump into Day view
       MiniCalendar.tsx         # Sidebar mini month-picker, its own frame
                                 # bottom-aligned with TherapistPanel's
+    mobile/                    # Phone version — see "Phone version for staff"
+      MobileTimeGrid.tsx       # Week / 3-day / Day grid, tap → box with
+                                # start/end handles
+      MobileBookingForm.tsx    # "Nov termin" (patient, start → end, rows)
     questionnaire/
       HealthQuestionnaire.tsx  # Frame 1's health banner (alerts + the
                                 # "Vprašalnik"/"Pošlji vprašalnik" buttons)
@@ -401,6 +405,9 @@ src/
     InvoiceEditor.tsx           # One invoice: draft editor (lines from the
                                 # price list, payer) or issued view (print,
                                 # email, storno) + live A4 preview
+    MobileApp.tsx               # Phone version for staff (calendar; Sporočila
+                                # and Skeniraj later) — see "Phone version
+                                # for staff"
 ```
 
 `tools/imaging-helper/` is the Windows tray program "Prevzem slik" (C# 5,
@@ -4167,9 +4174,11 @@ fed from one another in any way; don't conflate them.
   "Nedodeljen" column for appointments with no therapist, or with none at
   all if no therapists exist yet) — a multi-chair scheduling layout, not a
   Google-style single overlaid column. **Week view**: one column per
-  visible day instead, Monday-first with Saturday/Sunday as the two
-  rightmost columns when weekends are shown (`showWeekends` toggle, in the
-  "Teden ▾" dropdown) — `startOfWeekIso()`/`weekDayIsos` in `Calendar.tsx`.
+  visible day instead, Monday-first. **Only the days the clinic is open**
+  (Nastavitve → Delovni čas; none set → Mon–Fri), plus any day that has an
+  appointment, so nothing booked is hidden (Gregor, 2026-12-01); "Prikaži
+  vse dni v tednu" in the "Teden ▾" dropdown shows all seven (it replaced
+  "Prikaži konce tedna") — `startOfWeekIso()`/`weekDayIsos` in `Calendar.tsx`.
   **Month view** (`MonthOverview.tsx`): a lightweight, read-only 7-column
   day-cell grid (also Monday-first) — day number + up to 3 small
   appointment chips + a "+N več" overflow label per cell, click a day to
@@ -4343,14 +4352,15 @@ fed from one another in any way; don't conflate them.
   overlapping appointments side-by-side within whichever column
   (therapist, or day) they belong to.
 - **View/weekend-visibility persistence** — Day/Week/Month and the "Prikaži
-  konce tedna" checkbox are written to `localStorage`
-  (`dentalChart.calendarView`/`dentalChart.calendarShowWeekends`) on every
+  vse dni v tednu" checkbox are written to `localStorage`
+  (`dentalChart.calendarView`/`dentalChart.calendarAllDays` — a new key, off
+  by default, so the old "Prikaži konce tedna" doesn't carry over) on every
   change and read back on mount, per Gregor's explicit request that
   reopening the calendar later start where the user left off rather than
   always defaulting to Day. Per-browser, not a Supabase column — a UI
   display preference, not practice data; wrapped in try/catch since
   `localStorage` can throw (private browsing), silently falling back to
-  the plain defaults (`day`/`true`) either way.
+  the plain defaults (`day`/`false`) either way.
 - **A real timezone bug, found and fixed**: `Calendar.tsx`'s own
   `startOfWeekIso()`/`addDays()`/`addMonths()`/`todayIso()` used to build a
   local-midnight `Date` and convert it back to a `"YYYY-MM-DD"` string via
@@ -4383,6 +4393,56 @@ fed from one another in any way; don't conflate them.
   2026-10-09 (33/33 checks passed, every section through 4i).
 
 ---
+
+### Phone version for staff (Mobilna različica)
+
+**Status: built and confirmed by Gregor on localhost in the browser's phone
+view (2026-12-01); not yet tried on a real phone (needs the published app).**
+Feature list rows 102–103 (step 1 of 3 — 2: phone as scanner, 3: messages).
+Why (Gregor): Monika has no receptionist; away from the practice she answers
+the company phone and books on her personal phone. No app for patients (no
+added value — SMS/email links cover them); competitor Flerp dent has both.
+
+- **Not a separate app**: the same web app as an installable PWA —
+  `public/manifest.webmanifest` (start_url `/?mobile`, standalone), icons
+  `icon-192/512.png`, `apple-touch-icon.png`, a tooth `favicon.svg`
+  (replacing Vite's logo). No service worker (installing works without one;
+  avoids stale caches with Cloudflare auto-deploy).
+- **Which version** (`App.tsx` `initialMobile()`): `?mobile` or a screen up
+  to 767 px opens `MobileApp.tsx`; "Polna različica" / "Telefonska različica"
+  (AppNavShell, narrow screens only, via `AppNavContext.goMobile`) switch and
+  are remembered per browser (`dentalChart.mobileVersion`).
+- **Calendar, like the Google / Samsung calendar app** (Gregor's screenshots;
+  a first version with a free-slots list as the main screen, then the desktop
+  TimeGrid, were replaced): ☰ menu (view Dan / 3 dni / Teden, therapist or
+  "Vsi terapevti", "Prikaži vse dni v tednu", Prosti termini, Polna
+  različica, Odjava), 🕒 Prosti termini, 🔍 appointment search
+  (`useAppointmentSearch`), today box; month in capitals; weekday strip with
+  the selected day boxed; `MobileTimeGrid.tsx` (opens at 07:00, half-hour
+  dotted lines, now line, outside working hours greyed, blocks in the
+  therapist's colour, ✓/✕). Swipe changes week / 3 days / day. Week view
+  shows only the clinic's open days (+ days with appointments), like the
+  desktop. View and all-days choice remembered (`dentalChart.mobileCalendar*`).
+  Default therapist: the team member linked to the login, else the first.
+- **New appointment**: tap an empty spot → a 30-minute box; **drag its top /
+  bottom handle to change start / end, drag the box to move it** (15-minute
+  steps, other days in the week view); tap the box → `MobileBookingForm.tsx`.
+  "Dodaj termin <day>" and the round + open it at the selected day's first
+  free time. Form: patient as the title (search by name **or phone digits**,
+  or "+ Nov pacient" — birth date optional, `createPatient` now accepts none),
+  start → end (native date / time pickers), therapist, service, notes,
+  confirmation request; outside-hours warning / block as on the desktop; the
+  time is re-checked as free right before saving (`isSlotStillFree`). A
+  patient with no therapist gets this one.
+- **Prosti termini**: therapist, duration, from date → free times by day, 14
+  days at a time (`listFreeSlots()` in `lib/nextFreeSlot.ts`: quarter hours
+  plus each appointment's end, same hours rules as "+ Nov termin";
+  `useFreeSlots`).
+- **Tap an appointment** → bottom panel: Pokliči (`tel:`), Potrjen, Prestavi
+  (tap the new time in the grid, confirm; dashed outline marks the old one),
+  Odpovej (confirm). The usual change / cancellation emails go out.
+- **Not done**: dragging existing appointments; Sporočila and Skeniraj
+  (greyed "kmalu"); push notifications.
 
 ### SMS appointment reminders and consent (Lertify)
 
@@ -6451,7 +6511,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-01 (X-ray software helper "Prevzem slik" — Windows
+*Last updated: 2026-12-02 (Phone version for staff — installable web app,
+Google-Calendar-like week / 3-day / day calendar, tap-and-drag new
+appointments, Prosti termini, search; desktop and phone week views show only
+the clinic's open days. See "Phone version for staff".)*
+
+*Previous entry: 2026-12-01 (X-ray software helper "Prevzem slik" — Windows
 tray program watching CLINIVIEW's export folder, device keys, waiting for a
 patient's X-rays, DICOM name + birth date matching, "Nerazvrščeni posnetki" —
 migration 077. See "X-ray software helper".)*

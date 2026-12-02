@@ -63,7 +63,10 @@ type CalendarView = 'day' | 'week' | 'month';
 // browsing, disabled storage) — falling back to the plain defaults is fine
 // either way, this is a convenience, not a correctness requirement.
 const VIEW_STORAGE_KEY = 'dentalChart.calendarView';
-const SHOW_WEEKENDS_STORAGE_KEY = 'dentalChart.calendarShowWeekends';
+// "Prikaži vse dni v tednu" (Gregor, 2026-12-01): off by default — the week
+// shows only the days the clinic is open. A new key, so the old "Prikaži konce
+// tedna" (on by default) doesn't carry over.
+const SHOW_WEEKENDS_STORAGE_KEY = 'dentalChart.calendarAllDays';
 
 function loadStoredView(): CalendarView {
   try {
@@ -82,7 +85,7 @@ function loadStoredShowWeekends(): boolean {
   } catch {
     // ignore — fall through to the default
   }
-  return true;
+  return false;
 }
 
 function patientLabel(p: { firstName: string; lastName: string }): string {
@@ -393,7 +396,17 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
   const weekDayIsos = (() => {
     const days: string[] = [];
     for (let i = 0; i < 7; i++) days.push(addDays(weekStartIso, i));
-    return showWeekends ? days : days.slice(0, 5);
+    if (showWeekends) return days;
+    // Only the days the clinic is open (Nastavitve → Delovni čas; none set →
+    // Mon–Fri), plus any day with an appointment, so nothing booked is hidden.
+    const open = (dateIso: string) => {
+      const weekday = ((new Date(`${dateIso}T00:00:00`).getDay() + 6) % 7) + 1;
+      return practice.weekly.length > 0 ? practice.weekly.some((w) => w.weekday === weekday) : weekday <= 5;
+    };
+    const shown = days.filter(
+      (d) => open(d) || weekData.appointments.some((a) => a.status !== 'cancelled' && toDateInputValue(a.startsAt) === d)
+    );
+    return shown.length > 0 ? shown : days;
   })();
   const today = todayIso();
   const weekColumns: TimeGridColumn[] = weekDayIsos.map((d) => ({
@@ -611,8 +624,9 @@ function ViewSwitcher({ view, onSetView, showWeekends, onSetShowWeekends }: View
           ))}
           <label className="mt-1 flex items-center gap-2 border-t border-[var(--line,#ccd6d4)] pt-2 text-sm text-[var(--ink-soft,#45524f)]">
             <input type="checkbox" checked={showWeekends} onChange={(e) => onSetShowWeekends(e.target.checked)} />
-            Prikaži konce tedna
+            Prikaži vse dni v tednu
           </label>
+          <p className="pl-6 text-xs text-[var(--muted,#6f7c79)]">Sicer le dnevi, ko je ambulanta odprta.</p>
         </div>
       )}
     </div>
