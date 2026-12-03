@@ -3230,7 +3230,8 @@ phone; email replies into the app; SMS replies: asked Lertify.
   `sms_consent_status = 'declined'` and an email to `email_opt_out`, records
   who sent it.
   - **SMS** via Lertify, sender `+38668679415` (a real number registered
-    with Lertify — patients' replies arrive on that phone, not in the app);
+    with Lertify — replies reach that phone and come into the app, see
+    "SMS replies" below);
     `isUnicode` only when the text has non-GSM characters (č/š/ž). Logged in
     `patient_messages` (migration 078); `lertify-delivery-webhook` also
     updates its `delivery_status`.
@@ -3277,8 +3278,9 @@ phone; email replies into the app; SMS replies: asked Lertify.
   product domain (see "Development and production projects"). A practice's
   own reply domain (its MX + a recipient on the SES rule) would need a reply
   domain per practice instead of the one secret — build only when asked.
-- **SMS replies** (Edge Function `sms-inbound`, `--no-verify-jwt`; built and
-  deployed 2026-12-03, phone app not yet set up). Lertify delivers replies
+- **SMS replies** (Edge Function `sms-inbound`, `--no-verify-jwt`; built,
+  deployed, phone set up and confirmed by Gregor 2026-12-03 — a patient's
+  reply appeared in Sporočila, a non-patient's SMS did not). Lertify delivers replies
   only to the sender number's phone (a webhook would need a paid virtual
   number — Gregor declined). `+38668679415` is a business-only phone, so the
   open-source app **SMS Gateway for Android** (capcom6/android-sms-gateway,
@@ -3301,13 +3303,27 @@ phone; email replies into the app; SMS replies: asked Lertify.
     envelope id, always answers 2xx for a valid request.
   Replies to reminders arrive the same way (SMS has no threads — shown in
   time order); nothing is confirmed or cancelled from the text.
-  **Setup on the phone (to do):** install the APK (Play Protect may block it
-  — off briefly), SMS permission, battery Unrestricted, Local Server on,
-  signing key → `npx supabase secrets set SMS_WEBHOOK_SIGNING_KEY=…` in
-  Gregor's terminal, register the webhook from a PC on the same Wi-Fi:
-  POST `http://<phone IP>:8080/webhooks` with Basic auth (the app's local
-  credentials) and `{"id":"ordinacija-sms","url":"https://<project>.supabase.co/functions/v1/sms-inbound","event":"sms:received"}`;
-  test a patient reply and a non-patient SMS (must not appear).
+  **Phone setup (done 2026-12-03, Samsung):** the app is not on Google Play
+  — GitHub release APK only (`me.capcom.smsgateway`). Play Protect blocks a
+  browser-installed app that reads SMS with no "install anyway": turn off
+  "Skeniraj aplikacije s storitvijo Play Protect", install, turn it back on
+  (or `adb install` over USB). SMS permission allowed; the "telefonski
+  klici" (phone state) permission was turned off — not needed (revoking it
+  stops the service; tap Start Service again). Battery Neomejeno. Local
+  Server on, Cloud Server off, Start Service. RCS chat not registered in
+  Samsung Messages (leave it so — RCS chats would bypass the app). Signing
+  key from Settings → Webhooks → Signing Key → `npx supabase secrets set
+  --yes SMS_WEBHOOK_SIGNING_KEY=…` in Gregor's terminal (the interactive
+  "production?" prompt didn't take input). Webhook registered from the PC on
+  the same Wi-Fi (PowerShell 5.1, Basic header built from `Get-Credential`):
+  POST `http://<phone IP>:8080/webhooks` with
+  `{"id":"ordinacija-sms","url":"https://<project>.supabase.co/functions/v1/sms-inbound","event":"sms:received"}`.
+  **If replies stop arriving:** is the SMSGate service running (after an
+  update / restart / permission change it may need Start Service), battery
+  still unrestricted, phone online, webhook listed under Settings →
+  Webhooks; an unsigned POST to the function should answer 401, not 503.
+  For production: register a second webhook to the production function and
+  set the key there too.
 - **Tenant isolation**: section 4ag (another practice's messages not
   readable / writable) — not yet run.
 
@@ -6643,9 +6659,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-03, later (SMS replies — sms-inbound function for the
-SMS Gateway for Android app on the business phone, patients only. See
-"Hand-written messages and replies".)*
+*Last updated: 2026-12-03, evening (SMS replies confirmed — SMS Gateway for
+Android set up on the business phone, a patient's reply arrives in
+Sporočila, other SMS are dropped. See "Hand-written messages and replies".)*
+
+*Previous entry: 2026-12-03, later (SMS replies — sms-inbound function for the
+SMS Gateway for Android app on the business phone, patients only.)*
 
 *Previous entry: 2026-12-03 (Email replies set up in AWS and confirmed working;
 SaaS notes — a neutral product domain before a second clinic. See

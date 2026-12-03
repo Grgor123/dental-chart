@@ -95,8 +95,8 @@ export function SendMessageBox({ patient, onSent, compact = false }: { patient: 
           <div className="flex items-center justify-between gap-2">
             <span className={`text-xs ${tooLong ? 'font-semibold text-[var(--danger,#b3261e)]' : 'text-[var(--muted,#6f7c79)]'}`}>
               {channel === 'sms'
-                ? `${text.length}/${MAX_SMS} znakov · ${smsSegments(text)} SMS · odgovori pridejo na telefon ordinacije`
-                : `Na ${patient.email} · odgovori pridejo na e-pošto ordinacije`}
+                ? `${text.length}/${MAX_SMS} znakov · ${smsSegments(text)} SMS · odgovor pacienta se prikaže tukaj`
+                : `Na ${patient.email} · odgovor pacienta se prikaže tukaj`}
             </span>
             <button
               type="button"
