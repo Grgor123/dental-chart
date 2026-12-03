@@ -3325,7 +3325,7 @@ phone; email replies into the app; SMS replies: asked Lertify.
   For production: register a second webhook to the production function and
   set the key there too.
 - **Tenant isolation**: section 4ag (another practice's messages not
-  readable / writable) — not yet run.
+  readable / writable) — passed 2026-12-03 (151/151).
 
 ### Voice entry (Glasovni vnos)
 

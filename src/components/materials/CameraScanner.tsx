@@ -8,6 +8,47 @@ import type { DecodeHintType as DecodeHint } from '@zxing/library';
 // `continuous` (the phone's Prevzem / Inventura: box after box), keeps going,
 // ignoring the same code again within 2.5 s, and shows `status` (the last
 // result) under the picture.
+// The Barcode Detection API isn't in TypeScript's DOM types yet.
+interface DetectedBarcode {
+  rawValue: string;
+}
+interface NativeBarcodeDetector {
+  detect(source: HTMLVideoElement): Promise<DetectedBarcode[]>;
+}
+interface BarcodeDetectorClass {
+  new (options: { formats: string[] }): NativeBarcodeDetector;
+  getSupportedFormats(): Promise<string[]>;
+}
+
+const NATIVE_FORMATS = ['data_matrix', 'code_128', 'qr_code', 'code_39', 'aztec'];
+
+/** The browser's own barcode reader, if it can read DataMatrix; else null. */
+async function nativeDetector(): Promise<NativeBarcodeDetector | null> {
+  const Detector = (window as unknown as { BarcodeDetector?: BarcodeDetectorClass }).BarcodeDetector;
+  if (!Detector) return null;
+  try {
+    const supported = await Detector.getSupportedFormats();
+    if (!supported.includes('data_matrix')) return null;
+    return new Detector({ formats: NATIVE_FORMATS.filter((f) => supported.includes(f)) });
+  } catch {
+    return null;
+  }
+}
+
+/** Continuous autofocus where the camera offers it (small codes up close). */
+async function improveFocus(stream: MediaStream): Promise<void> {
+  const track = stream.getVideoTracks()[0];
+  if (!track?.getCapabilities) return;
+  try {
+    const caps = track.getCapabilities() as MediaTrackCapabilities & { focusMode?: string[] };
+    if (caps.focusMode?.includes('continuous')) {
+      await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet] });
+    }
+  } catch {
+    // not supported — the camera's default focus stays
+  }
+}
+
 export function CameraScanner({
   onScan,
   onClose,
@@ -29,8 +70,65 @@ export function CameraScanner({
     let stop: (() => void) | null = null;
     let cancelled = false;
     let done = false;
+    let last = { text: '', at: 0 };
+    // Shared handling of a decoded code; returns true when scanning should stop.
+    const handle = (text: string): boolean => {
+      if (done || !text) return false;
+      if (continuous) {
+        if (text === last.text && Date.now() - last.at < 2500) return false;
+        last = { text, at: Date.now() };
+        navigator.vibrate?.(60);
+        onScanRef.current(text);
+        return false;
+      }
+      done = true;
+      navigator.vibrate?.(60);
+      onScanRef.current(text);
+      return true;
+    };
     (async () => {
       try {
+        // 1. The browser's own reader (Chrome on Android: Google's barcode
+        //    scanner) — far better than ZXing at small / shiny DataMatrix UDI
+        //    codes. ZXing below is the fallback (desktop Chrome, Safari, Firefox).
+        const native = await nativeDetector();
+        if (cancelled) return;
+        if (native && videoRef.current) {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+            audio: false,
+          });
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          await improveFocus(stream);
+          const video = videoRef.current;
+          video.srcObject = stream;
+          await video.play().catch(() => undefined);
+          let timer: number | null = null;
+          let busy = false;
+          stop = () => {
+            if (timer !== null) window.clearInterval(timer);
+            stream.getTracks().forEach((t) => t.stop());
+          };
+          timer = window.setInterval(async () => {
+            if (busy || done || video.readyState < 2) return;
+            busy = true;
+            try {
+              const codes = await native.detect(video);
+              const text = codes[0]?.rawValue ?? '';
+              if (text && handle(text)) stop?.();
+            } catch {
+              // a frame that can't be read — try the next one
+            } finally {
+              busy = false;
+            }
+          }, 150);
+          setStarting(false);
+          return;
+        }
+
         const [{ BrowserMultiFormatReader }, { BarcodeFormat, DecodeHintType }] = await Promise.all([
           import('@zxing/browser'),
           import('@zxing/library'),
@@ -48,25 +146,16 @@ export function CameraScanner({
         hints.set(DecodeHintType.TRY_HARDER, true);
         const reader = new BrowserMultiFormatReader(hints);
         let controls: { stop: () => void } | null = null;
-        let last = { text: '', at: 0 };
         controls = await reader.decodeFromConstraints(
-          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+          { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } },
           videoRef.current,
           (result) => {
-            if (!result || done) return;
-            const text = result.getText();
-            if (continuous) {
-              if (text === last.text && Date.now() - last.at < 2500) return;
-              last = { text, at: Date.now() };
-              navigator.vibrate?.(60);
-              onScanRef.current(text);
-              return;
-            }
-            done = true;
-            controls?.stop();
-            onScanRef.current(text);
+            if (!result) return;
+            if (handle(result.getText())) controls?.stop();
           }
         );
+        const src = videoRef.current.srcObject;
+        if (src instanceof MediaStream) await improveFocus(src);
         stop = () => controls?.stop();
         if (cancelled || done) stop();
         else setStarting(false);
