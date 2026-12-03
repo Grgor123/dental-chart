@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`079_email_replies.sql` — all confirmed run except 079 (016–019 are the
+`079_email_replies.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -3214,9 +3214,10 @@ chronological list).
 
 ### Hand-written messages and replies (Novo sporočilo)
 
-**Status: sending built, deployed and confirmed by Gregor (2026-12-02 — an
-email and an SMS both delivered); email replies built, waiting for the AWS
-setup (migration 079 not yet run).** Feature list row 105 (phone step 3).
+**Status: sending confirmed by Gregor (2026-12-02 — an email and an SMS both
+delivered); email replies set up and confirmed working (2026-12-03) —
+migrations 078–079 run, `send-patient-message` and `ses-inbound-email`
+deployed.** Feature list row 105 (phone step 3).
 Gregor's choices: SMS to anyone with a phone unless they declined SMS (a
 message written by staff is like a phone call); on the computer and the
 phone; email replies into the app; SMS replies: asked Lertify.
@@ -3254,13 +3255,28 @@ phone; email replies into the app; SMS replies: asked Lertify.
   Outlook), stores it (`direction 'in'`, `status 'received'`), deletes the
   S3 copy, and forwards a copy with attachments to the practice's reply
   address (Reply-To = the patient). Attachments aren't stored in the app.
-- **Setup still to do** (Gregor): migration 079; MX record
-  `odgovori.zobozdravstvogoslar.si` → `10 inbound-smtp.eu-central-1.amazonaws.com`;
-  SNS topic; SES receipt rule (recipient the subdomain, scanning on, action
-  S3 bucket + that topic); IAM `s3:GetObject` / `s3:DeleteObject` for
-  `dental-charting-ses-sender`; secrets `REPLY_DOMAIN`,
-  `SES_INBOUND_TOPIC_ARN`; deploy `ses-inbound-email` and
-  `send-patient-message`; HTTPS subscription of the topic to the function.
+- **Live setup (done 2026-12-03, all eu-central-1):** MX record for
+  `odgovori.zobozdravstvogoslar.si` → `10 inbound-smtp.eu-central-1.amazonaws.com`
+  (GreenGeeks cPanel Zone Editor → Manage → add MX on the SUBDOMAIN — the
+  "+ MX Record" quick button adds it to the main domain and would divert the
+  practice's own mail); SNS topic `ses-inbound-replies` (Standard, no
+  encryption); SES rule set `odgovori.zobozdravstvogoslar.si` (active), rule
+  with recipient condition `odgovori.zobozdravstvogoslar.si`, spam / virus
+  scanning on, TLS optional, action "Deliver to S3 bucket"
+  `dental-charting-replies` (created from the SES screen, so SES may write
+  to it) + that topic; IAM inline policy `read-inbound-replies`
+  (`s3:GetObject`, `s3:DeleteObject` on the bucket) on
+  `dental-charting-ses-sender`; secrets `REPLY_DOMAIN =
+  odgovori.zobozdravstvogoslar.si`, `SES_INBOUND_TOPIC_ARN =
+  arn:aws:sns:eu-central-1:374313599169:ses-inbound-replies`; HTTPS
+  subscription of the topic to `…/functions/v1/ses-inbound-email`.
+- **Several practices (SaaS):** works for every practice with no setup — one
+  shared reply domain, the token is per patient (unique across practices), so
+  the reply lands in that patient's practice and the copy goes to that
+  practice's reply address. Before a second clinic, move it to a neutral
+  product domain (see "Development and production projects"). A practice's
+  own reply domain (its MX + a recipient on the SES rule) would need a reply
+  domain per practice instead of the one secret — build only when asked.
 - **SMS replies**: Lertify asked (2026-12-02) whether incoming SMS can also
   go to a webhook; until then they stay on the phone.
 - **Tenant isolation**: section 4ag (another practice's messages not
@@ -5620,7 +5636,12 @@ Gregor first shows the staging version to Monika before going live.
   SES/SNS bounce webhook for the new project; Cloudflare production env vars;
   `scripts/sync-zzzs.mjs`; FURS premise registration; Monika's data.
 - **Before a second clinic:** per-practice FURS certificates; the SMS texts and
-  the marketing-consent wording still say "Zobozdravstvo Goslar".
+  the marketing-consent wording still say "Zobozdravstvo Goslar"; a neutral
+  product domain instead of `zobozdravstvogoslar.si` for the shared sending
+  address (`SES_SENDER_ADDRESS`, now `obvestila@zobozdravstvogoslar.si`) and
+  for email replies (`REPLY_DOMAIN`) — verify it in SES, MX for
+  `odgovori.<product domain>`, add that recipient to the SES receipt rule,
+  change both secrets (see "Hand-written messages and replies").
 
 ### Staff users and invitations (Nastavitve → Uporabniki)
 
@@ -6593,7 +6614,11 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-02, evening (Hand-written SMS / email to a patient on
+*Last updated: 2026-12-03 (Email replies set up in AWS and confirmed working;
+SaaS notes — a neutral product domain before a second clinic. See
+"Hand-written messages and replies".)*
+
+*Previous entry: 2026-12-02, evening (Hand-written SMS / email to a patient on
 the computer and the phone, phone Sporočila tab, email replies into the app —
 migrations 078–079. See "Hand-written messages and replies".)*
 
