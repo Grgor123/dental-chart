@@ -3277,8 +3277,37 @@ phone; email replies into the app; SMS replies: asked Lertify.
   product domain (see "Development and production projects"). A practice's
   own reply domain (its MX + a recipient on the SES rule) would need a reply
   domain per practice instead of the one secret — build only when asked.
-- **SMS replies**: Lertify asked (2026-12-02) whether incoming SMS can also
-  go to a webhook; until then they stay on the phone.
+- **SMS replies** (Edge Function `sms-inbound`, `--no-verify-jwt`; built and
+  deployed 2026-12-03, phone app not yet set up). Lertify delivers replies
+  only to the sender number's phone (a webhook would need a paid virtual
+  number — Gregor declined). `+38668679415` is a business-only phone, so the
+  open-source app **SMS Gateway for Android** (capcom6/android-sms-gateway,
+  GitHub release `app-release.apk`, local-server mode, no cloud) on it posts
+  each incoming SMS as an `sms:received` webhook. The function:
+  - checks `X-Signature` = hex HMAC-SHA256 of (raw body + `X-Timestamp`) with
+    `SMS_WEBHOOK_SIGNING_KEY` (the app's Settings → Webhooks → Signing Key —
+    Gregor sets the secret himself, never in chat);
+  - keeps ONLY SMS from a number in a patient record of
+    `SMS_INBOUND_PRACTICE_ID` (Monika's practice — one SMS sender for the
+    whole installation today); everything else is dropped at once, nothing
+    stored or logged (GDPR data minimisation — Gregor's concern; acceptable
+    because the phone is business-only);
+  - numbers compared as international digits (`phoneKey()`: "041 …",
+    "+386 41 …", "00386…" are the same); a number shared by several
+    patients → the one we last texted (hand-written SMS or reminder), with a
+    note;
+  - stores it in `patient_messages` (`channel 'sms'`, `direction 'in'`,
+    created at the SMS's receivedAt), dedupes the app's retries by the
+    envelope id, always answers 2xx for a valid request.
+  Replies to reminders arrive the same way (SMS has no threads — shown in
+  time order); nothing is confirmed or cancelled from the text.
+  **Setup on the phone (to do):** install the APK (Play Protect may block it
+  — off briefly), SMS permission, battery Unrestricted, Local Server on,
+  signing key → `npx supabase secrets set SMS_WEBHOOK_SIGNING_KEY=…` in
+  Gregor's terminal, register the webhook from a PC on the same Wi-Fi:
+  POST `http://<phone IP>:8080/webhooks` with Basic auth (the app's local
+  credentials) and `{"id":"ordinacija-sms","url":"https://<project>.supabase.co/functions/v1/sms-inbound","event":"sms:received"}`;
+  test a patient reply and a non-patient SMS (must not appear).
 - **Tenant isolation**: section 4ag (another practice's messages not
   readable / writable) — not yet run.
 
@@ -6614,7 +6643,11 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-03 (Email replies set up in AWS and confirmed working;
+*Last updated: 2026-12-03, later (SMS replies — sms-inbound function for the
+SMS Gateway for Android app on the business phone, patients only. See
+"Hand-written messages and replies".)*
+
+*Previous entry: 2026-12-03 (Email replies set up in AWS and confirmed working;
 SaaS notes — a neutral product domain before a second clinic. See
 "Hand-written messages and replies".)*
 
