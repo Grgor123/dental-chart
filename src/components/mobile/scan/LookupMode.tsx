@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react';
 import { parseUdi, type ParsedUdi } from '../../../lib/udi';
-import { articleCodeList, findArticleByCode, formatQty, loadArticleBalances, useWarehouses, type Article } from '../../../hooks/useWarehouse';
+import { addArticleCode, articleCodeList, findArticleByCode, formatQty, loadArticleBalances, scanCodeOf, useWarehouses, type Article } from '../../../hooks/useWarehouse';
 import { formatDateSl, isExpired, isoInDays, useMaterialSettings, type MaterialItem } from '../../../hooks/useMaterials';
 import { useRooms } from '../../../hooks/useRooms';
 import { issuerLabel, type Issuer } from '../../../hooks/useIssuers';
-import { Card, MessageCard, ScanControls, packagesLabel, type Message } from './parts';
+import { usePracticeContext } from '../../../contexts/PracticeContext';
+import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, packagesLabel, type Message } from './parts';
+import { NewArticleCard, type ArticlesHook, type NewArticleRequest } from './ReceiptMode';
 
 // Skeniraj → "Poglej artikel": scan any box → what it is, its LOT / expiry,
-// how much is in stock and where it's open. Changes nothing.
+// how much is in stock and where it's open. An unknown code shows everything
+// read from it and can be named as a new article here (Gregor, 2026-12-03) —
+// the same card as Prevzem; stock comes only with a receipt.
 
 interface Result {
   article: Article;
@@ -15,7 +19,22 @@ interface Result {
   balances: { warehouseId: string; quantity: number }[] | null;
 }
 
-export function LookupMode({ articles, issuers, stockItems }: { articles: Article[]; issuers: Issuer[]; stockItems: MaterialItem[] }) {
+export function LookupMode({
+  articlesHook,
+  issuers,
+  stockItems,
+  mdrEnabled,
+}: {
+  articlesHook: ArticlesHook;
+  issuers: Issuer[];
+  stockItems: MaterialItem[];
+  mdrEnabled: boolean;
+}) {
+  const articles = articlesHook.articles;
+  const { practiceId } = usePracticeContext();
+  const [newArticle, setNewArticle] = useState<NewArticleRequest | null>(null);
+  const [issuerId, setIssuerId] = useState<string | null>(null);
+  const issuer = issuers.find((i) => i.id === issuerId) ?? issuers.find((i) => i.isDefault) ?? issuers[0] ?? null;
   const { warehouses } = useWarehouses();
   const { rooms } = useRooms();
   const warnDays = useMaterialSettings().settings.warnDays;
@@ -24,18 +43,23 @@ export function LookupMode({ articles, issuers, stockItems }: { articles: Articl
 
   async function handleScan(text: string) {
     setMessage(null);
+    setNewArticle(null);
     const scan = parseUdi(text);
     const article =
       (scan && articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode && !a.archived)) ||
       findArticleByCode(articles, text, true);
     if (!article) {
       setResult(null);
-      setMessage({
-        text: scan || /^\d{8,14}$/.test(text.replace(/\s/g, '')) ? 'Te kode ni med artikli. Nov artikel dodate pri prevzemu.' : 'To ni koda UDI ali EAN.',
-        tone: 'error',
-      });
+      const digits = text.replace(/\s/g, '');
+      if (scan) setNewArticle({ scan, ean: null });
+      else if (/^\d{8,14}$/.test(digits)) setNewArticle({ scan: null, ean: digits });
+      else setMessage({ text: `To ni koda UDI ali EAN: ${text.slice(0, 80)}`, tone: 'error' });
       return;
     }
+    await show(article, scan);
+  }
+
+  async function show(article: Article, scan: ParsedUdi | null) {
     const balances = article.productCode ? null : await loadArticleBalances(article.id);
     setResult({ article, scan: article.productCode ? scan : null, balances });
   }
@@ -60,6 +84,62 @@ export function LookupMode({ articles, issuers, stockItems }: { articles: Articl
     <div className="flex flex-col gap-3">
       <ScanControls onScan={(t) => void handleScan(t)} />
       <MessageCard message={message} />
+      {newArticle && issuer && (
+        <NewArticleCard
+          key={newArticle.scan?.raw ?? newArticle.ean ?? ''}
+          request={newArticle}
+          mdrEnabled={mdrEnabled}
+          detailed
+          saveLabel="Dodaj artikel"
+          cancelLabel="Prekliči"
+          existing={articles.filter((a) => a.issuerId === issuer.id && !a.productCode && !a.archived)}
+          extra={
+            <>
+              <p className="text-sm text-[var(--ink,#1c2624)]">Te kode še ni med artikli. Dodajte jo — na zalogo pride s prevzemom.</p>
+              {issuers.length > 1 && (
+                <label className={mobileLabel}>
+                  Izdajatelj
+                  <select value={issuer.id} onChange={(e) => setIssuerId(e.target.value)} className={mobileInput}>
+                    {issuers.map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {issuerLabel(i)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </>
+          }
+          onCancel={() => setNewArticle(null)}
+          onAttach={async (article) => {
+            const r = await addArticleCode(practiceId, article.id, newArticle.scan?.raw ?? newArticle.ean ?? '');
+            if (r.error) return r.error;
+            articlesHook.reload();
+            setNewArticle(null);
+            setMessage({ text: `✓ Koda dodana artiklu ${article.name}.`, tone: 'ok' });
+            await show(article, null);
+            return null;
+          }}
+          onCreate={async ({ name, byQuantity, trackMdr, singleUse }) => {
+            const fields = { name, unit: 'kos', forSale: !newArticle.scan, consumable: !!newArticle.scan, trackMdr, singleUse };
+            const r =
+              newArticle.scan && !byQuantity
+                ? await articlesHook.createFromScan(issuer.id, newArticle.scan.codeType, newArticle.scan.productCode, fields)
+                : await articlesHook.create(
+                    issuer.id,
+                    newArticle.scan
+                      ? { ...fields, trackMdr: false, singleUse: false, scanCode: scanCodeOf(newArticle.scan) }
+                      : { ...fields, ean: newArticle.ean, trackMdr: false, singleUse: false }
+                  );
+            if (r.error || !r.article) return r.error ?? 'Artikla ni mogoče shraniti.';
+            const scan = byQuantity ? null : newArticle.scan;
+            setNewArticle(null);
+            setMessage({ text: `✓ Artikel ${r.article.name} je dodan. Na zalogo pride s prevzemom.`, tone: 'ok' });
+            await show(r.article, scan);
+            return null;
+          }}
+        />
+      )}
       {result && (
         <Card>
           <div className="text-lg font-semibold text-[var(--ink,#1c2624)]">{result.article.name}</div>

@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseUdi, type ParsedUdi } from '../../../lib/udi';
 import {
   addArticleCode,
   createReceipt,
   dateSl,
   findArticleByCode,
+  formatNumber,
   formatQty,
   lastPurchase,
   loadStockDocument,
+  parseDecimal,
+  postStockDocument,
   saveStockDraft,
   scanCodeOf,
   todayLjubljana,
@@ -23,6 +26,7 @@ import {
 import { isExpired } from '../../../hooks/useMaterials';
 import { issuerLabel, type Issuer } from '../../../hooks/useIssuers';
 import { usePracticeContext } from '../../../contexts/PracticeContext';
+import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButton, secondaryButton, type Message } from './parts';
 
 // Skeniraj → "Prevzem": a delivery scanned box after box into a DRAFT receipt
@@ -30,12 +34,15 @@ import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButto
 // the receipt editor (ReceiptEditor.tsx): a UDI package keeps its LOT /
 // expiry / SN, the same article again = quantity + 1, an unknown code is
 // named here (or added to an article you already have — another producer),
-// the price is prefilled from the last purchase. Saved automatically; the
-// supplier's invoice, prices and "Potrdi prevzem" are finished on the computer.
+// the price is prefilled from the last purchase. Saved automatically.
+// "Potrdi prevzem" books it right here (Gregor, 2026-12-03): one row per
+// article + LOT + expiry with − / +, the price editable (last purchase price;
+// a new article 0 € with a warning), supplier required, then a summary of what
+// was received. A draft can still be finished on the computer instead.
 
-type ArticlesHook = ReturnType<typeof useArticles>;
+export type ArticlesHook = ReturnType<typeof useArticles>;
 
-interface NewArticleRequest {
+export interface NewArticleRequest {
   scan: ParsedUdi | null;
   ean: string | null;
 }
@@ -60,7 +67,17 @@ function headerOf(doc: StockDocument): DraftHeader {
   };
 }
 
-export function ReceiptMode({ issuers, articlesHook, mdrEnabled }: { issuers: Issuer[]; articlesHook: ArticlesHook; mdrEnabled: boolean }) {
+export function ReceiptMode({
+  issuers,
+  articlesHook,
+  mdrEnabled,
+  onPosted,
+}: {
+  issuers: Issuer[];
+  articlesHook: ArticlesHook;
+  mdrEnabled: boolean;
+  onPosted?: () => void;
+}) {
   const [issuerId, setIssuerId] = useState<string | null>(null);
   const issuer = issuers.find((i) => i.id === issuerId) ?? issuers.find((i) => i.isDefault) ?? issuers[0] ?? null;
   const { warehouses } = useWarehouses();
@@ -84,7 +101,12 @@ export function ReceiptMode({ issuers, articlesHook, mdrEnabled }: { issuers: Is
         mdrEnabled={mdrEnabled}
         initial={session}
         warehouseName={warehouses.find((w) => w.id === session.header.warehouseId)?.name ?? ''}
-        supplierName={suppliers.find((s) => s.id === session.header.supplierId)?.name ?? null}
+        suppliers={suppliers}
+        onPosted={() => {
+          docs.reload();
+          articlesHook.reload();
+          onPosted?.();
+        }}
         onDone={(text) => {
           setSession(null);
           docs.reload();
@@ -202,7 +224,8 @@ function ReceiptSession({
   mdrEnabled,
   initial,
   warehouseName,
-  supplierName,
+  suppliers,
+  onPosted,
   onDone,
 }: {
   issuer: Issuer;
@@ -210,12 +233,20 @@ function ReceiptSession({
   mdrEnabled: boolean;
   initial: { documentId: string | null; header: DraftHeader; lines: DocumentLine[] };
   warehouseName: string;
-  supplierName: string | null;
+  suppliers: { id: string; name: string }[];
+  onPosted: () => void;
   onDone: (message: string | null) => void;
 }) {
   const { practiceId } = usePracticeContext();
   const [documentId, setDocumentId] = useState(initial.documentId);
+  const documentIdRef = useRef(initial.documentId);
+  documentIdRef.current = documentId;
+  const [header, setHeader] = useState<DraftHeader>(initial.header);
+  const headerRef = useRef(header);
+  headerRef.current = header;
   const [lines, setLines] = useState<DocumentLine[]>(initial.lines);
+  const [confirming, setConfirming] = useState(false);
+  const [posted, setPosted] = useState<{ number: string; lines: DocumentLine[] } | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
@@ -237,8 +268,9 @@ function ReceiptSession({
       }
       id = created.id;
       setDocumentId(id);
+      documentIdRef.current = id;
     }
-    const r = await saveStockDraft(id, initial.header, linesRef.current);
+    const r = await saveStockDraft(id, headerRef.current, linesRef.current);
     setSaving(false);
     if (r.error) {
       setMessage({ text: r.error, tone: 'error' });
@@ -256,6 +288,41 @@ function ReceiptSession({
     // save() reads the latest lines through the ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dirty, lines, saving]);
+
+  function setPrice(key: string, unitPrice: number) {
+    setLines((list) => list.map((l) => (l.key === key ? { ...l, unitPrice, netAmount: null } : l)));
+    setDirty(true);
+  }
+
+  function problem(): string | null {
+    if (!header.supplierId) return 'Izberite dobavitelja.';
+    if (lines.length === 0) return 'Skenirajte vsaj eno škatlo.';
+    for (const l of lines) {
+      if (!(l.unitPrice >= 0)) return `${articleById.get(l.articleId)?.name ?? 'Artikel'}: vnesite ceno (lahko 0).`;
+    }
+    return null;
+  }
+
+  async function post() {
+    setConfirming(false);
+    const p = problem();
+    if (p) {
+      setMessage({ text: p, tone: 'error' });
+      return;
+    }
+    if (!(await save())) return;
+    const id = documentIdRef.current;
+    if (!id) return;
+    setSaving(true);
+    const r = await postStockDocument(id);
+    setSaving(false);
+    if (r.error) {
+      setMessage({ text: r.error, tone: 'error' });
+      return;
+    }
+    setPosted({ number: r.number ?? '', lines: linesRef.current });
+    onPosted();
+  }
 
   function setQty(key: string, qty: number) {
     setLines((list) => (qty <= 0 ? list.filter((l) => l.key !== key) : list.map((l) => (l.key === key ? { ...l, quantity: qty } : l))));
@@ -334,14 +401,73 @@ function ReceiptSession({
   }
 
   const total = lines.reduce((s, l) => s + l.quantity, 0);
+  const supplierName = suppliers.find((x) => x.id === header.supplierId)?.name ?? null;
+  const zeroPriced = lines.filter((l) => l.unitPrice === 0);
+  const lineDetails = (l: DocumentLine) => (
+    <>
+      {[l.lot ? `LOT ${l.lot}` : null, l.serial ? `SN ${l.serial}` : null].filter(Boolean).join(' · ')}
+      {l.expiryDate && (
+        <span className={isExpired(l.expiryDate) ? 'font-semibold text-[var(--danger,#b3261e)]' : ''}>
+          {l.lot || l.serial ? ' · ' : ''}rok {dateSl(l.expiryDate)}
+        </span>
+      )}
+    </>
+  );
+
+  // After "Potrdi prevzem": what was received.
+  if (posted) {
+    return (
+      <div className="flex flex-col gap-3">
+        <MessageCard message={{ text: `✓ Prevzem ${posted.number} je potrjen — blago je na zalogi.`, tone: 'ok' }} />
+        <Card title={`Prevzeto (${formatQty(posted.lines.reduce((s, l) => s + l.quantity, 0))})`}>
+          <div className="text-xs text-[var(--muted,#6f7c79)]">{[issuerLabel(issuer), warehouseName, supplierName].filter(Boolean).join(' · ')}</div>
+          <ul className="flex flex-col divide-y divide-[#e3e8e7]">
+            {posted.lines.map((l) => {
+              const a = articleById.get(l.articleId);
+              return (
+                <li key={l.key} className="flex items-center gap-2 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-medium text-[var(--ink,#1c2624)]">{a?.name ?? 'artikel'}</div>
+                    <div className="text-xs text-[var(--ink-soft,#45524f)]">{lineDetails(l)}</div>
+                  </div>
+                  <span className="flex-none text-base font-semibold">
+                    {formatQty(l.quantity)} {a?.productCode ? '' : a?.unit}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+        <button type="button" onClick={() => onDone(null)} className={primaryButton}>
+          Končano
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-3">
       <Card>
         <div className="text-base font-semibold text-[var(--ink,#1c2624)]">Prevzem{documentId ? ' (osnutek)' : ''}</div>
-        <div className="text-xs text-[var(--muted,#6f7c79)]">
-          {[issuerLabel(issuer), warehouseName, supplierName ?? 'dobavitelj še ni izbran'].filter(Boolean).join(' · ')}
-        </div>
+        <div className="text-xs text-[var(--muted,#6f7c79)]">{[issuerLabel(issuer), warehouseName].filter(Boolean).join(' · ')}</div>
+        <label className={mobileLabel}>
+          Dobavitelj
+          <select
+            value={header.supplierId ?? ''}
+            onChange={(e) => {
+              setHeader((h) => ({ ...h, supplierId: e.target.value || null }));
+              setDirty(true);
+            }}
+            className={mobileInput}
+          >
+            <option value="">— izberite —</option>
+            {suppliers.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </label>
       </Card>
       <ScanControls
         onScan={handleScan}
@@ -391,46 +517,52 @@ function ReceiptSession({
             {[...lines].reverse().map((l) => {
               const a = articleById.get(l.articleId);
               return (
-                <li key={l.key} className="flex items-center gap-2 py-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-[var(--ink,#1c2624)]">{a?.name ?? 'artikel'}</div>
-                    {(l.lot || l.expiryDate || l.serial) && (
-                      <div className="text-xs text-[var(--ink-soft,#45524f)]">
-                        {[l.lot ? `LOT ${l.lot}` : null, l.serial ? `SN ${l.serial}` : null].filter(Boolean).join(' · ')}
-                        {l.expiryDate && (
-                          <span className={isExpired(l.expiryDate) ? 'font-semibold text-[var(--danger,#b3261e)]' : ''}>
-                            {' '}
-                            · rok {dateSl(l.expiryDate)}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                <li key={l.key} className="flex flex-col gap-1.5 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-[var(--ink,#1c2624)]">{a?.name ?? 'artikel'}</div>
+                      {(l.lot || l.expiryDate || l.serial) && <div className="text-xs text-[var(--ink-soft,#45524f)]">{lineDetails(l)}</div>}
+                    </div>
+                    <div className="flex flex-none items-center gap-1">
+                      <button type="button" onClick={() => setQty(l.key, l.quantity - 1)} className="h-9 w-9 rounded-full border border-[var(--line,#ccd6d4)] text-lg" aria-label="Manj">
+                        −
+                      </button>
+                      <span className="w-9 text-center text-base font-semibold">{formatQty(l.quantity)}</span>
+                      <button
+                        type="button"
+                        disabled={!!l.serial}
+                        onClick={() => setQty(l.key, l.quantity + 1)}
+                        className="h-9 w-9 rounded-full border border-[var(--line,#ccd6d4)] text-lg disabled:opacity-30"
+                        aria-label="Več"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-none items-center gap-1">
-                    <button type="button" onClick={() => setQty(l.key, l.quantity - 1)} className="h-9 w-9 rounded-full border border-[var(--line,#ccd6d4)] text-lg" aria-label="Manj">
-                      −
-                    </button>
-                    <span className="w-9 text-center text-base font-semibold">{formatQty(l.quantity)}</span>
-                    <button
-                      type="button"
-                      disabled={!!l.serial}
-                      onClick={() => setQty(l.key, l.quantity + 1)}
-                      className="h-9 w-9 rounded-full border border-[var(--line,#ccd6d4)] text-lg disabled:opacity-30"
-                      aria-label="Več"
-                    >
-                      +
-                    </button>
-                  </div>
+                  <PriceField value={l.unitPrice} unit={a?.unit ?? 'kos'} onChange={(v) => setPrice(l.key, v)} />
                 </li>
               );
             })}
           </ul>
         )}
       </Card>
-      <p className="px-1 text-xs text-[var(--muted,#6f7c79)]">
-        {saving ? 'Shranjujem …' : dirty ? 'Neshranjene spremembe …' : documentId ? 'Osnutek je shranjen.' : ''} Ceno, račun dobavitelja in »Potrdi prevzem«
-        dokončate na računalniku (Skladišče → Dokumenti).
-      </p>
+      {zeroPriced.length > 0 && (
+        <p className="rounded-lg bg-[#fff6e5] px-3 py-2 text-sm text-[#6b4a00]">
+          {zeroPriced.length === 1 ? 'Ena vrstica ima' : `${zeroPriced.length} vrstic ima`} ceno 0 € — vpišite nabavno ceno z računa dobavitelja, sicer bo vrednost zaloge 0.
+        </p>
+      )}
+      <button
+        type="button"
+        disabled={saving || lines.length === 0}
+        onClick={() => {
+          const p = problem();
+          if (p) setMessage({ text: p, tone: 'error' });
+          else setConfirming(true);
+        }}
+        className={primaryButton}
+      >
+        Potrdi prevzem
+      </button>
       <button
         type="button"
         disabled={saving}
@@ -440,23 +572,74 @@ function ReceiptSession({
             return;
           }
           if (dirty && !(await save())) return;
-          onDone(`✓ Osnutek prevzema je shranjen (${lines.length} vrstic) — dokončajte ga na računalniku.`);
+          onDone(`✓ Osnutek prevzema je shranjen (${lines.length} vrstic) — dokončate ga lahko tudi na računalniku.`);
         }}
-        className={primaryButton}
+        className={secondaryButton}
       >
-        Končano
+        Shrani kot osnutek in zapri
       </button>
+      <p className="px-1 text-xs text-[var(--muted,#6f7c79)]">
+        {saving ? 'Shranjujem …' : dirty ? 'Neshranjene spremembe …' : documentId ? 'Osnutek je shranjen.' : ''} Cene so brez DDV, za kos, pred popustom (kot pri
+        zadnjem prevzemu). Številko računa dobavitelja lahko dopišete na računalniku pred potrditvijo.
+      </p>
+      {confirming && (
+        <ConfirmDialog confirmLabel="Potrdi prevzem" onCancel={() => setConfirming(false)} onConfirm={() => void post()}>
+          <p className="mb-2">
+            Na zalogo pride <strong>{formatQty(total)}</strong> ({lines.length} {lines.length === 1 ? 'vrstica' : 'vrstic'}) od dobavitelja <strong>{supplierName}</strong>.
+          </p>
+          <ul className="mb-2 max-h-60 overflow-y-auto text-sm">
+            {lines.map((l) => (
+              <li key={l.key}>
+                {formatQty(l.quantity)}× {articleById.get(l.articleId)?.name ?? 'artikel'}
+                {l.lot && `, LOT ${l.lot}`}
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm">Potrjenega prevzema ni mogoče več spreminjati — le stornirati.</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
 
-function NewArticleCard({
+/** Purchase price per unit (net, before discount), typed with a decimal comma. */
+function PriceField({ value, unit, onChange }: { value: number; unit: string; onChange: (v: number) => void }) {
+  const [text, setText] = useState(formatNumber(value));
+  useEffect(() => setText(formatNumber(value)), [value]);
+  const parsed = parseDecimal(text);
+  return (
+    <label className="flex items-center gap-2 text-xs text-[var(--ink-soft,#45524f)]">
+      Cena / {unit}
+      <input
+        value={text}
+        inputMode="decimal"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          if (text === formatNumber(value)) return; // untouched — keep the exact price
+          if (parsed !== null && parsed >= 0) onChange(Math.round(parsed * 10000) / 10000);
+          else setText(formatNumber(value));
+        }}
+        className={`w-24 rounded-lg border px-2 py-1.5 text-right text-sm ${value === 0 ? 'border-[#e0a400] bg-[#fff6e5]' : 'border-[var(--line,#ccd6d4)] bg-white'}`}
+      />
+      € brez DDV
+    </label>
+  );
+}
+
+/** "Nova koda — kaj je to?": name a new article for an unknown code, or add
+ *  the code to an article you already have. Also used by Poglej artikel
+ *  (`detailed`: everything read from the code, `extra`: the issuer choice). */
+export function NewArticleCard({
   request,
   mdrEnabled,
   existing,
   onAttach,
   onCreate,
   onCancel,
+  detailed = false,
+  extra,
+  saveLabel = 'Shrani in dodaj',
+  cancelLabel = 'Preskoči',
 }: {
   request: NewArticleRequest;
   mdrEnabled: boolean;
@@ -464,6 +647,10 @@ function NewArticleCard({
   onAttach: (article: Article) => Promise<string | null>;
   onCreate: (fields: { name: string; byQuantity: boolean; trackMdr: boolean; singleUse: boolean }) => Promise<string | null>;
   onCancel: () => void;
+  detailed?: boolean;
+  extra?: ReactNode;
+  saveLabel?: string;
+  cancelLabel?: string;
 }) {
   // A product-only code (gloves, wipes) usually just needs counting.
   const [byQuantity, setByQuantity] = useState(!request.scan || (!request.scan.lot && !request.scan.expiry && !request.scan.serial));
@@ -479,6 +666,16 @@ function NewArticleCard({
 
   return (
     <Card title="Nova koda — kaj je to?" className="border-2 border-[var(--accent,#2e6e62)]">
+      {detailed && request.scan ? (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 rounded-lg bg-[var(--bg,#eef2f1)] px-3 py-2 text-sm">
+          {request.scan.fields.map((f) => (
+            <div key={f.key} className="contents">
+              <dt className="text-[var(--ink-soft,#45524f)]">{f.label}</dt>
+              <dd className="break-all font-medium text-[var(--ink,#1c2624)]">{f.display}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
       <p className="text-xs text-[var(--ink-soft,#45524f)]">
         {request.scan ? (
           <>
@@ -492,6 +689,8 @@ function NewArticleCard({
           </>
         )}
       </p>
+      )}
+      {extra}
       {existing.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-dashed border-[var(--line,#ccd6d4)] p-2">
           <span className="text-sm text-[var(--ink,#1c2624)]">Je to artikel, ki ga že imate (drug proizvajalec)?</span>
@@ -564,10 +763,10 @@ function NewArticleCard({
           }}
           className={`${primaryButton} flex-1`}
         >
-          Shrani in dodaj
+          {saveLabel}
         </button>
         <button type="button" onClick={onCancel} className={secondaryButton}>
-          Preskoči
+          {cancelLabel}
         </button>
       </div>
     </Card>

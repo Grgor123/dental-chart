@@ -13,7 +13,7 @@ import type { DecodeHintType as DecodeHint } from '@zxing/library';
 //     where it can read DataMatrix, ZXing (loaded only then) elsewhere.
 // Calls onScan once with the decoded text (GS1 separators kept as ASCII 29),
 // then stops — or, with `continuous` (the phone's Prevzem / Inventura: box
-// after box), keeps going, ignoring the same code again within 2.5 s, and
+// after box), keeps going, ignoring the same code until it has left the picture, and
 // shows `status` (the last result) at the bottom.
 
 // The Barcode Detection API isn't in TypeScript's DOM types yet.
@@ -116,13 +116,21 @@ export function CameraScanner({
     let stop: (() => void) | null = null;
     let cancelled = false;
     let done = false;
-    let last = { text: '', at: 0 };
+    // `seen` = when the last code was last in the picture. The same code counts
+    // again only after it has been out of the picture for 1.5 s — holding the
+    // camera on one box must not add it again and again (Gregor, 2026-12-03:
+    // one box counted 3×).
+    let last = { text: '', seen: 0 };
     // Shared handling of a decoded code; returns true when scanning should stop.
     const handle = (text: string): boolean => {
       if (done || !text) return false;
       if (continuous) {
-        if (text === last.text && Date.now() - last.at < 2500) return false;
-        last = { text, at: Date.now() };
+        const now = Date.now();
+        if (text === last.text && now - last.seen < 1500) {
+          last.seen = now;
+          return false;
+        }
+        last = { text, seen: now };
         navigator.vibrate?.(60);
         onScanRef.current(text);
         return false;

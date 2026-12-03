@@ -98,10 +98,10 @@ export function MobileScan() {
             ))}
           </div>
         )}
-        {mode === 'lookup' && <LookupMode articles={articlesHook.articles} issuers={issuers} stockItems={stock.items} />}
+        {mode === 'lookup' && <LookupMode articlesHook={articlesHook} issuers={issuers} stockItems={stock.items} mdrEnabled={mdrEnabled} />}
         {mode === 'open' && <OpenMode mdrEnabled={mdrEnabled} stockItems={stock.items} onChanged={stock.reload} />}
         {mode === 'patient' && <PatientMode />}
-        {mode === 'receipt' && <ReceiptMode issuers={issuers} articlesHook={articlesHook} mdrEnabled={mdrEnabled} />}
+        {mode === 'receipt' && <ReceiptMode issuers={issuers} articlesHook={articlesHook} mdrEnabled={mdrEnabled} onPosted={stock.reload} />}
         {mode === 'count' && <CountMode issuers={issuers} articlesHook={articlesHook} />}
       </div>
     </div>
