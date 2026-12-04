@@ -422,7 +422,7 @@ function ReceiptSession({
                     <div className="text-xs text-[var(--ink-soft,#45524f)]">{lineDetails(l)}</div>
                   </div>
                   <span className="flex-none text-base font-semibold">
-                    {formatQty(l.quantity)} {a?.productCode ? '' : a?.unit}
+                    {formatQty(l.quantity)} {a?.unit || 'kos'}
                   </span>
                 </li>
               );
