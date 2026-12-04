@@ -84,7 +84,7 @@ export function ReceiptMode({
   const issuerWarehouses = warehouses.filter((w) => w.issuerId === issuer?.id && !w.archived);
   const docs = useStockDocuments(issuer?.id ?? null);
   const drafts = docs.documents.filter((d) => d.kind === 'receipt' && d.status === 'draft');
-  const { suppliers } = useSuppliers();
+  const suppliersHook = useSuppliers();
   const [session, setSession] = useState<{ documentId: string | null; header: DraftHeader; lines: DocumentLine[] } | null>(null);
   const [warehouseId, setWarehouseId] = useState<string | null>(null);
   const [supplierId, setSupplierId] = useState<string>('');
@@ -101,7 +101,7 @@ export function ReceiptMode({
         mdrEnabled={mdrEnabled}
         initial={session}
         warehouseName={warehouses.find((w) => w.id === session.header.warehouseId)?.name ?? ''}
-        suppliers={suppliers}
+        suppliersHook={suppliersHook}
         onPosted={() => {
           docs.reload();
           articlesHook.reload();
@@ -146,17 +146,7 @@ export function ReceiptMode({
             </select>
           </label>
         )}
-        <label className={mobileLabel}>
-          Dobavitelj (lahko pozneje na računalniku)
-          <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={mobileInput}>
-            <option value="">—</option>
-            {suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <SupplierPicker suppliersHook={suppliersHook} value={supplierId || null} onChange={(id) => setSupplierId(id ?? '')} label="Dobavitelj (lahko tudi pozneje)" />
         <button
           type="button"
           disabled={!chosenWarehouse}
@@ -224,7 +214,7 @@ function ReceiptSession({
   mdrEnabled,
   initial,
   warehouseName,
-  suppliers,
+  suppliersHook,
   onPosted,
   onDone,
 }: {
@@ -233,11 +223,12 @@ function ReceiptSession({
   mdrEnabled: boolean;
   initial: { documentId: string | null; header: DraftHeader; lines: DocumentLine[] };
   warehouseName: string;
-  suppliers: { id: string; name: string }[];
+  suppliersHook: ReturnType<typeof useSuppliers>;
   onPosted: () => void;
   onDone: (message: string | null) => void;
 }) {
   const { practiceId } = usePracticeContext();
+  const suppliers = suppliersHook.suppliers;
   const [documentId, setDocumentId] = useState(initial.documentId);
   const documentIdRef = useRef(initial.documentId);
   documentIdRef.current = documentId;
@@ -450,23 +441,49 @@ function ReceiptSession({
       <Card>
         <div className="text-base font-semibold text-[var(--ink,#1c2624)]">Prevzem{documentId ? ' (osnutek)' : ''}</div>
         <div className="text-xs text-[var(--muted,#6f7c79)]">{[issuerLabel(issuer), warehouseName].filter(Boolean).join(' · ')}</div>
+        <SupplierPicker
+          suppliersHook={suppliersHook}
+          value={header.supplierId}
+          onChange={(id) => {
+            setHeader((h) => ({ ...h, supplierId: id }));
+            setDirty(true);
+          }}
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <label className={mobileLabel}>
+            Št. računa dobavitelja
+            <input
+              value={header.supplierDocNumber}
+              onChange={(e) => {
+                setHeader((h) => ({ ...h, supplierDocNumber: e.target.value }));
+                setDirty(true);
+              }}
+              className={mobileInput}
+            />
+          </label>
+          <label className={mobileLabel}>
+            Datum računa
+            <input
+              type="date"
+              value={header.supplierDocDate}
+              onChange={(e) => {
+                setHeader((h) => ({ ...h, supplierDocDate: e.target.value }));
+                setDirty(true);
+              }}
+              className={mobileInput}
+            />
+          </label>
+        </div>
         <label className={mobileLabel}>
-          Dobavitelj
-          <select
-            value={header.supplierId ?? ''}
+          Št. dobavnice
+          <input
+            value={header.deliveryNoteNumber}
             onChange={(e) => {
-              setHeader((h) => ({ ...h, supplierId: e.target.value || null }));
+              setHeader((h) => ({ ...h, deliveryNoteNumber: e.target.value }));
               setDirty(true);
             }}
             className={mobileInput}
-          >
-            <option value="">— izberite —</option>
-            {suppliers.map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-              </option>
-            ))}
-          </select>
+          />
         </label>
       </Card>
       <ScanControls
@@ -580,7 +597,7 @@ function ReceiptSession({
       </button>
       <p className="px-1 text-xs text-[var(--muted,#6f7c79)]">
         {saving ? 'Shranjujem …' : dirty ? 'Neshranjene spremembe …' : documentId ? 'Osnutek je shranjen.' : ''} Cene so brez DDV, za kos, pred popustom (kot pri
-        zadnjem prevzemu). Številko računa dobavitelja lahko dopišete na računalniku pred potrditvijo.
+        zadnjem prevzemu). Popust na račun in stroške prevoza vnesete na računalniku pred potrditvijo (ali kot osnutek).
       </p>
       {confirming && (
         <ConfirmDialog confirmLabel="Potrdi prevzem" onCancel={() => setConfirming(false)} onConfirm={() => void post()}>
@@ -598,6 +615,168 @@ function ReceiptSession({
           <p className="text-sm">Potrjenega prevzema ni mogoče več spreminjati — le stornirati.</p>
         </ConfirmDialog>
       )}
+    </div>
+  );
+}
+
+/** Supplier dropdown with "+ Nov dobavitelj" and "Dopolni podatke": the
+ *  person receiving the goods has the supplier's invoice in hand, so all the
+ *  details can be entered right here (only the name is required — Gregor,
+ *  2026-12-04: finish the job in one go). Same fields as Skladišče → Dobavitelji. */
+function SupplierPicker({
+  suppliersHook,
+  value,
+  onChange,
+  label = 'Dobavitelj',
+}: {
+  suppliersHook: ReturnType<typeof useSuppliers>;
+  value: string | null;
+  onChange: (id: string | null) => void;
+  label?: string;
+}) {
+  const [form, setForm] = useState<'new' | 'edit' | null>(null);
+  const active = suppliersHook.suppliers.filter((x) => !x.archived || x.id === value);
+  const selected = suppliersHook.suppliers.find((x) => x.id === value) ?? null;
+  const incomplete = selected && (!selected.taxNumber || !selected.address || !selected.city);
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className={mobileLabel}>
+        {label}
+        <select
+          value={value ?? ''}
+          onChange={(e) => {
+            onChange(e.target.value || null);
+            setForm(null);
+          }}
+          className={mobileInput}
+        >
+          <option value="">— izberite —</option>
+          {active.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {selected && form !== 'edit' && (
+        <div className="text-xs text-[var(--ink-soft,#45524f)]">
+          {[selected.taxNumber ? `DŠ ${selected.taxNumber}` : null, [selected.address, [selected.postalCode, selected.city].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null]
+            .filter(Boolean)
+            .join(' · ') || 'Brez podatkov'}
+        </div>
+      )}
+      {form ? (
+        <SupplierForm
+          key={form === 'edit' ? selected?.id : 'new'}
+          initial={form === 'edit' ? selected : null}
+          onCancel={() => setForm(null)}
+          onSave={async (fields) => {
+            if (form === 'edit' && selected) {
+              const r = await suppliersHook.update(selected.id, fields);
+              if (r.error) return r.error;
+              setForm(null);
+              return null;
+            }
+            const name = (fields.name ?? '').trim().toLowerCase();
+            const existing = suppliersHook.suppliers.find((x) => x.name.trim().toLowerCase() === name);
+            if (existing) return `Dobavitelj »${existing.name}« že obstaja — izberite ga zgoraj.`;
+            const r = await suppliersHook.create(fields);
+            if (r.error || !r.supplier) return r.error ?? 'Dobavitelja ni mogoče shraniti.';
+            onChange(r.supplier.id);
+            setForm(null);
+            return null;
+          }}
+        />
+      ) : (
+        <div className="flex gap-4">
+          <button type="button" onClick={() => setForm('new')} className="text-sm font-medium text-[var(--accent,#2e6e62)]">
+            + Nov dobavitelj
+          </button>
+          {selected && (
+            <button type="button" onClick={() => setForm('edit')} className="text-sm font-medium text-[var(--accent,#2e6e62)]">
+              {incomplete ? 'Dopolni podatke' : 'Uredi podatke'}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SupplierForm({
+  initial,
+  onSave,
+  onCancel,
+}: {
+  initial: { name: string; taxNumber: string | null; vatRegistered: boolean; address: string | null; postalCode: string | null; city: string | null; email: string | null; phone: string | null } | null;
+  onSave: (fields: { name: string; taxNumber: string | null; vatRegistered: boolean; address: string | null; postalCode: string | null; city: string | null; email: string | null; phone: string | null }) => Promise<string | null>;
+  onCancel: () => void;
+}) {
+  const [f, setF] = useState({
+    name: initial?.name ?? '',
+    taxNumber: initial?.taxNumber ?? '',
+    vatRegistered: initial?.vatRegistered ?? true,
+    address: initial?.address ?? '',
+    postalCode: initial?.postalCode ?? '',
+    city: initial?.city ?? '',
+    email: initial?.email ?? '',
+    phone: initial?.phone ?? '',
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const text = (key: 'name' | 'taxNumber' | 'address' | 'postalCode' | 'city' | 'email' | 'phone', label: string, extra: Record<string, string> = {}) => (
+    <label className={mobileLabel}>
+      {label}
+      <input value={f[key]} onChange={(e) => setF({ ...f, [key]: e.target.value })} className={mobileInput} {...extra} />
+    </label>
+  );
+  const orNull = (v: string) => (v.trim() ? v.trim() : null);
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-dashed border-[var(--accent,#2e6e62)] p-3">
+      <div className="text-sm font-semibold text-[var(--ink,#1c2624)]">{initial ? 'Podatki dobavitelja' : 'Nov dobavitelj'}</div>
+      {text('name', 'Naziv *', { placeholder: 'npr. Henry Schein d.o.o.' })}
+      {text('taxNumber', 'Davčna številka / ID za DDV', { placeholder: 'SI12345678' })}
+      <label className="flex items-center gap-2 text-sm text-[var(--ink-soft,#45524f)]">
+        <input type="checkbox" checked={f.vatRegistered} onChange={(e) => setF({ ...f, vatRegistered: e.target.checked })} className="h-5 w-5" />
+        Zavezanec za DDV
+      </label>
+      {text('address', 'Naslov')}
+      <div className="grid grid-cols-[6rem_1fr] gap-2">
+        {text('postalCode', 'Pošta', { inputMode: 'numeric' })}
+        {text('city', 'Kraj')}
+      </div>
+      {text('email', 'E-pošta', { type: 'email', inputMode: 'email' })}
+      {text('phone', 'Telefon', { type: 'tel', inputMode: 'tel' })}
+      {error && <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>}
+      <div className="flex gap-2">
+        <button
+          type="button"
+          disabled={busy || !f.name.trim()}
+          onClick={async () => {
+            setBusy(true);
+            const e = await onSave({
+              name: f.name.trim(),
+              taxNumber: orNull(f.taxNumber),
+              vatRegistered: f.vatRegistered,
+              address: orNull(f.address),
+              postalCode: orNull(f.postalCode),
+              city: orNull(f.city),
+              email: orNull(f.email),
+              phone: orNull(f.phone),
+            });
+            setBusy(false);
+            setError(e);
+          }}
+          className={`${primaryButton} flex-1`}
+        >
+          Shrani dobavitelja
+        </button>
+        <button type="button" onClick={onCancel} className={secondaryButton}>
+          Prekliči
+        </button>
+      </div>
     </div>
   );
 }
