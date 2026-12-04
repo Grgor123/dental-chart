@@ -33,7 +33,9 @@ type CameraCaps = MediaTrackCapabilities & {
   torch?: boolean;
 };
 
-const NATIVE_FORMATS = ['data_matrix', 'code_128', 'qr_code', 'code_39', 'aztec'];
+// UDI (DataMatrix, GS1-128, HIBC Code 39, QR) and the ordinary retail
+// barcodes (EAN-13 / EAN-8 / UPC, ITF-14 on outer boxes) — Gregor, 2026-12-04.
+const NATIVE_FORMATS = ['data_matrix', 'code_128', 'qr_code', 'code_39', 'aztec', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf'];
 const START_ZOOM = 2;
 
 /** The browser's own barcode reader, if it can read DataMatrix; else null. */
@@ -205,6 +207,11 @@ export function CameraScanner({
             BarcodeFormat.QR_CODE,
             BarcodeFormat.CODE_39,
             BarcodeFormat.AZTEC,
+            BarcodeFormat.EAN_13,
+            BarcodeFormat.EAN_8,
+            BarcodeFormat.UPC_A,
+            BarcodeFormat.UPC_E,
+            BarcodeFormat.ITF,
           ]);
           hints.set(DecodeHintType.ASSUME_GS1, true);
           hints.set(DecodeHintType.TRY_HARDER, true);
@@ -277,9 +284,11 @@ export function CameraScanner({
               Luč
             </button>
           )}
-          <button type="button" onClick={onClose} className="rounded border border-white/60 px-3 py-1.5 text-sm font-semibold">
-            {continuous ? 'Končaj' : 'Zapri'}
-          </button>
+          {!continuous && (
+            <button type="button" onClick={onClose} className="rounded border border-white/60 px-3 py-1.5 text-sm font-semibold">
+              Zapri
+            </button>
+          )}
         </div>
       </div>
 
@@ -313,6 +322,13 @@ export function CameraScanner({
               {engine && <span className="text-white/50"> · {engine}</span>}
             </p>
             {status && <div className="rounded bg-white p-2 text-[var(--ink,#1c2624)]">{status}</div>}
+            {continuous && (
+              // Box after box: done scanning → back to the list (Gregor: "Končaj"
+              // at the top was confusing).
+              <button type="button" onClick={onClose} className="w-full rounded-full bg-[var(--accent,#2e6e62)] py-3.5 text-base font-semibold text-white">
+                Potrdi skeniranje
+              </button>
+            )}
           </div>
         </>
       )}
