@@ -255,6 +255,10 @@ function ReceiptSession({
 
   async function save(): Promise<boolean> {
     setSaving(true);
+    // A change made while this save runs must be saved too (a delivery note
+    // adds many lines and its open list one after another).
+    const savedHeader = headerRef.current;
+    const savedLines = linesRef.current;
     let id = documentId;
     if (!id) {
       const created = await createReceipt(practiceId, issuer.id, initial.header.warehouseId);
@@ -267,13 +271,13 @@ function ReceiptSession({
       setDocumentId(id);
       documentIdRef.current = id;
     }
-    const r = await saveStockDraft(id, headerRef.current, linesRef.current);
+    const r = await saveStockDraft(id, savedHeader, savedLines);
     setSaving(false);
     if (r.error) {
       setMessage({ text: r.error, tone: 'error' });
       return false;
     }
-    setDirty(false);
+    setDirty(headerRef.current !== savedHeader || linesRef.current !== savedLines);
     return true;
   }
 
@@ -335,6 +339,8 @@ function ReceiptSession({
       setMessage({ text: `»${article.name}« pripada drugemu izdajatelju — prevzemite ga v njegovem skladišču.`, tone: 'error' });
       return;
     }
+    // From a delivery note every line keeps its LOT / expiry / SN, also an
+    // article kept by quantity (migration 083).
     const lot = delivered ? delivered.lot : (scan?.lot ?? null);
     const expiry = delivered ? delivered.expiry : (scan?.expiry ?? null);
     const serial = delivered ? delivered.serial : (scan?.serial ?? null);
@@ -405,7 +411,12 @@ function ReceiptSession({
     },
     addLine: (article, line) => addArticle(article, null, line),
     hasLine: (article, line) =>
-      linesRef.current.some((l) => l.articleId === article.id && l.lot === line.lot && l.expiryDate === line.expiry && l.serial === line.serial),
+      // A quantity line saved before 083 has no LOT — it still counts.
+      linesRef.current.some(
+        (l) =>
+          l.articleId === article.id &&
+          ((!article.productCode && !l.lot && !l.serial) || (l.lot === line.lot && l.expiryDate === line.expiry && l.serial === line.serial))
+      ),
     onStateChange: (state) => {
       headerRef.current = { ...headerRef.current, deliveryNoteScan: state };
       setHeader((h) => ({ ...h, deliveryNoteScan: state }));

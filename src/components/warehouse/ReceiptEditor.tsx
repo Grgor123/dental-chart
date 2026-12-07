@@ -286,6 +286,8 @@ export function ReceiptEditor({
       setMessage({ text: `»${article.name}« pripada drugemu izdajatelju — prevzemite ga v njegovem skladišču.`, error: true });
       return;
     }
+    // From a delivery note every line keeps its LOT / expiry / SN, also an
+    // article kept by quantity (migration 083).
     const lot = delivered ? delivered.lot : (scan?.lot ?? null);
     const expiry = delivered ? delivered.expiry : (scan?.expiry ?? null);
     const serial = delivered ? delivered.serial : (scan?.serial ?? null);
@@ -347,7 +349,12 @@ export function ReceiptEditor({
     setDeliveryNoteNumber: (value) => patchHeader({ deliveryNoteNumber: value }),
     addLine: (article, line) => addArticle(article, null, line),
     hasLine: (article, line) =>
-      linesRef.current.some((l) => l.articleId === article.id && l.lot === line.lot && l.expiryDate === line.expiry && l.serial === line.serial),
+      // A quantity line saved before 083 has no LOT — it still counts.
+      linesRef.current.some(
+        (l) =>
+          l.articleId === article.id &&
+          ((!article.productCode && !l.lot && !l.serial) || (l.lot === line.lot && l.expiryDate === line.expiry && l.serial === line.serial)),
+      ),
     onStateChange: (state) => patchHeader({ deliveryNoteScan: state }),
     notify: (text, tone) => setMessage({ text, error: tone === 'error' }),
   });
@@ -486,7 +493,8 @@ export function ReceiptEditor({
 
   const supplier = suppliersHook.suppliers.find((s) => s.id === header.supplierId);
   const activeWarehouses = warehouses.filter((w) => !w.archived || w.id === header.warehouseId);
-  const hasPackages = lines.some((l) => articleById.get(l.articleId)?.productCode);
+  // LOT / rok / SN columns: packages, or a delivery note's details on a quantity article (083).
+  const hasPackages = lines.some((l) => articleById.get(l.articleId)?.productCode || l.lot || l.expiryDate || l.serial);
   const shownTotals = posted
     ? { net: doc.totalNet ?? 0, vat: doc.totalVat ?? 0, extra: doc.totalExtra ?? 0, extraVat: doc.totalExtraVat ?? 0, cost: doc.totalCost ?? 0 }
     : { net: amounts.totalNet, vat: amounts.totalVat, extra: amounts.extraCosts, extraVat: amounts.extraVat, cost: amounts.totalCost };
@@ -746,7 +754,8 @@ export function ReceiptEditor({
             {lines.map((l, i) => {
               const a = articleById.get(l.articleId);
               const result = lineResult(i);
-              const packaged = !!a?.productCode;
+              // Packages, or a quantity article with a delivery note's LOT / rok / SN (083).
+              const packaged = !!a?.productCode || !!(l.lot || l.expiryDate || l.serial);
               const qty = parseDecimal(l.qtyText) ?? 0;
               const typedValue = l.netText != null;
               // With a typed value the unit price is derived from it.

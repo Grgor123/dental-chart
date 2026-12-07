@@ -7415,7 +7415,10 @@ begin
 
   new.item_id := null;
   if v_article.product_code is null then
-    new.lot := null; new.serial := null; new.expiry_date := null; new.production_date := null; new.raw_code := null;
+    -- (083) a quantity article keeps the LOT / expiry / SN it came with (from
+    -- the supplier's delivery note code) — traceability of supplies; no
+    -- packages are made from them. Only the raw package code is dropped.
+    new.raw_code := null;
   else
     if new.quantity <> trunc(new.quantity) then
       raise exception 'Artikel »%« se vodi po paketih — količina mora biti celo število.', v_article.name using errcode = '22023';

@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`082_delivery_note_scan_state.sql` — all confirmed run (016–019 are the
+`083_quantity_article_lot.sql` — all confirmed run except 083 (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -632,10 +632,10 @@ and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 "Skladišče"; 076 X-rays and photos, see "X-rays and photos"; 077 the X-ray
 software helper, see "X-ray software helper"; 078–079 hand-written messages
 and email replies, see "Hand-written messages and replies"; 080 extra codes
-(EAN) for articles kept in packages, see "Skladišče phase 3"; 081–082 the supplier's
+(EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
 delivery note code, see "Skladišče — delivery note code"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(082 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(083 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3976,7 +3976,15 @@ receipt.
   can't be confirmed while the list is open. The same note twice on one
   receipt is refused; a note whose number is already in Št. dobavnice (read
   before 082) skips lines already on the receipt; a note from another
-  supplier than the chosen one is refused.
+  supplier than the chosen one is refused. **LOT / expiry / SN from the note
+  are kept on every receipt line, also of an article kept by quantity**
+  (migration 083 — `guard_stock_document_line()` used to drop them; Gregor:
+  the point is one scan of the note instead of every box). No packages are
+  made for quantity articles; the receipt shows LOT / Rok / SN for such lines
+  too; Sledljivost → Dobave finds them by LOT. A rescan treats a quantity line
+  without LOT (saved before 083) as already there — the first version doubled
+  lines on a rescan for that reason. The phone's autosave now saves again when
+  something changed during a save (the open list was lost that way).
 - **Tenant isolation**: section 4ah (another practice's supplier article
   numbers not readable / addable / linkable) — passed 2026-12-07 (154/154).
 
