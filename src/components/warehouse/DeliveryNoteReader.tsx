@@ -32,6 +32,12 @@ import {
 
 type Tone = 'ok' | 'warn' | 'error';
 
+/** An error, a question to confirm, or {} when done. */
+export interface PickResult {
+  error?: string;
+  confirm?: string;
+}
+
 const EMPTY: DeliveryNoteScanState = { done: [], pending: null };
 
 export interface DeliveryNoteContext {
@@ -202,29 +208,40 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
   }
 
   /** This unknown line is this article of ours — remembered for the supplier.
-   *  Other open lines with the same supplier article number (another LOT) follow. */
-  async function pickArticle(key: string, article: Article): Promise<string | null> {
+   *  Other open lines with the same supplier article number (another LOT) follow.
+   *  An article that already has ANOTHER number from this supplier is usually a
+   *  wrong pick (Stripmat named as gloves — Gregor 2026-12-07): asked first. */
+  async function pickArticle(key: string, article: Article, force = false): Promise<PickResult> {
     const pending = scanRef.current.pending;
-    if (pending?.kind !== 'article') return null;
+    if (pending?.kind !== 'article') return {};
     const c = ctx.current;
     const line = pending.lines.find((l) => l.key === key);
-    if (!line) return null;
-    if (article.issuerId !== c.issuerId) return `»${article.name}« pripada drugemu izdajatelju.`;
+    if (!line) return {};
+    if (article.issuerId !== c.issuerId) return { error: `»${article.name}« pripada drugemu izdajatelju.` };
+    if (!force) {
+      const { codes } = await loadSupplierArticleCodes(pending.supplierId);
+      const other = [...codes.entries()].find(([code, id]) => id === article.id && code !== line.supplierCode)?.[0];
+      if (other) {
+        return {
+          confirm: `»${article.name}« ima pri tem dobavitelju že številko ${other} — je ${line.supplierCode} res isti artikel (npr. druga velikost pakiranja)? Sicer dodajte nov artikel.`,
+        };
+      }
+    }
     const r = await saveSupplierArticleCode(c.practiceId, pending.supplierId, line.supplierCode, article.id);
-    if (r.error) return r.error;
+    if (r.error) return { error: r.error };
     const same = pending.lines.filter((l) => l.supplierCode === line.supplierCode);
     for (const l of same) await c.addLine(article, l);
     resolve(same.map((l) => l.key));
-    return null;
+    return {};
   }
 
   /** The unknown line as a new article (kept by quantity). */
-  async function createArticle(key: string, name: string): Promise<string | null> {
-    if (scanRef.current.pending?.kind !== 'article') return null;
+  async function createArticle(key: string, name: string): Promise<PickResult> {
+    if (scanRef.current.pending?.kind !== 'article') return {};
     const c = ctx.current;
     const r = await c.articlesHook.create(c.issuerId, { name, unit: 'kos', forSale: false, consumable: true, trackMdr: false, singleUse: false });
-    if (r.error || !r.article) return r.error ?? 'Artikla ni mogoče shraniti.';
-    return pickArticle(key, r.article);
+    if (r.error || !r.article) return { error: r.error ?? 'Artikla ni mogoče shraniti.' };
+    return pickArticle(key, r.article, true);
   }
 
   /** Leaves a line out of the receipt (or drops a note still waiting for its supplier). */
@@ -338,14 +355,16 @@ export function DeliveryNoteCard({
 function PendingLineRow({ line, reader, articles, inputClass, primaryClass, secondaryClass }: { line: PendingDeliveryLine; reader: DeliveryNoteReader; articles: Article[] } & CardClasses) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ article: Article; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const q = text.trim().toLowerCase();
   const matches = q.length >= 2 ? articles.filter((a) => `${a.sku ?? ''} ${a.name}`.toLowerCase().includes(q)).slice(0, 6) : [];
-  const run = async (action: () => Promise<string | null>) => {
+  const run = async (action: () => Promise<PickResult>, article?: Article) => {
     setBusy(true);
-    const e = await action();
+    const r = await action();
     setBusy(false);
-    setError(e);
+    setError(r.error ?? null);
+    setConfirm(r.confirm && article ? { article, text: r.confirm } : null);
   };
 
   return (
@@ -385,7 +404,7 @@ function PendingLineRow({ line, reader, articles, inputClass, primaryClass, seco
               key={a.id}
               type="button"
               disabled={busy}
-              onClick={() => void run(() => reader.pickArticle(line.key, a))}
+              onClick={() => void run(() => reader.pickArticle(line.key, a), a)}
               className="rounded px-2 py-1 text-left text-sm text-[var(--ink,#1c2624)] hover:bg-white active:bg-white"
             >
               {a.name}
@@ -393,6 +412,19 @@ function PendingLineRow({ line, reader, articles, inputClass, primaryClass, seco
               <span className="text-xs text-[var(--accent,#2e6e62)]"> — to je ta</span>
             </button>
           ))}
+        </div>
+      )}
+      {confirm && (
+        <div className="flex flex-col gap-1.5 rounded-lg bg-white p-2 text-sm text-[#6b4a00]">
+          {confirm.text}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={() => void run(() => reader.pickArticle(line.key, confirm.article, true))} className={secondaryClass}>
+              Da, to je {confirm.article.name}
+            </button>
+            <button type="button" onClick={() => setConfirm(null)} className={secondaryClass}>
+              Ne
+            </button>
+          </div>
         </div>
       )}
       {error && <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>}

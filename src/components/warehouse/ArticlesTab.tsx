@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { issuerLabel, type Issuer } from '../../hooks/useIssuers';
 import { useMaterialSettings } from '../../hooks/useMaterials';
 import { usePracticeContext } from '../../contexts/PracticeContext';
@@ -10,6 +10,9 @@ import {
   todayLjubljana,
   articleToQuantity,
   removeArticleCode,
+  loadAllSupplierArticleCodes,
+  removeSupplierArticleCode,
+  type SupplierArticleCode,
   decimalText,
   formatNumber,
   parseDecimal,
@@ -58,6 +61,17 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
   const [archiving, setArchiving] = useState<Article | null>(null);
   // An archived article already holds this šifra / EAN: offered for restoring.
   const [restorable, setRestorable] = useState<Article | null>(null);
+  // Suppliers' article numbers, remembered from delivery notes (081).
+  const [supplierCodes, setSupplierCodes] = useState<SupplierArticleCode[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void loadAllSupplierArticleCodes().then((r) => {
+      if (!cancelled) setSupplierCodes(r.codes);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const mine = useMemo(() => hook.articles.filter((a) => a.issuerId === issuer.id), [hook.articles, issuer.id]);
   const q = filter.trim().toLowerCase();
@@ -137,6 +151,30 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
   // kept in packages — migrations 073, 080) with "+ dodatna koda".
   const extraCodes = (a: Article) => (
     <>
+    {/* The suppliers' article numbers from delivery notes (081) — ✕ forgets a wrong pick. */}
+    {supplierCodes
+      .filter((c) => c.articleId === a.id)
+      .map((c) => (
+        <span key={c.id} className="flex items-center gap-1 px-1.5 text-[11px] text-[var(--ink-soft,#45524f)]" title="Številka artikla pri dobavitelju (z dobavnice)">
+          {c.supplierName} <span className="font-mono">{c.supplierCode}</span>
+          <button
+            type="button"
+            aria-label="Pozabi številko dobavitelja"
+            title="Pozabi to številko — naslednja dobavnica jo bo spet vprašala"
+            onClick={async () => {
+              const r = await removeSupplierArticleCode(c.id);
+              if (r.error) setMessage({ text: r.error, error: true });
+              else {
+                setSupplierCodes((list) => list.filter((x) => x.id !== c.id));
+                setMessage({ text: `✓ Številka ${c.supplierCode} ni več povezana z artiklom ${a.name}.`, error: false });
+              }
+            }}
+            className="text-[var(--muted,#6f7c79)] hover:text-[var(--danger,#b3261e)]"
+          >
+            ✕
+          </button>
+        </span>
+      ))}
     {/* Other producers' codes for the same article (migration 073). */}
     {a.codes.map((c) => (
       <span key={c.id} className="flex items-center gap-1 px-1.5 font-mono text-[11px] text-[var(--ink-soft,#45524f)]">

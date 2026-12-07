@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`083_quantity_article_lot.sql` — all confirmed run except 083 (016–019 are the
+`083_quantity_article_lot.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -3983,7 +3983,11 @@ receipt.
   made for quantity articles; the receipt shows LOT / Rok / SN for such lines
   too; Sledljivost → Dobave finds them by LOT. A rescan treats a quantity line
   without LOT (saved before 083) as already there — the first version doubled
-  lines on a rescan for that reason. The phone's autosave now saves again when
+  lines on a rescan for that reason. Picking an existing article that
+  already has another number from the same supplier asks first (Gregor's
+  first real note: Stripmat 36465 was picked as "Rokavice nitril M", which
+  already had 208102); Artikli lists each article's supplier numbers
+  ("dentalversender GmbH 36465 ✕" — ✕ forgets a wrong link). The phone's autosave now saves again when
   something changed during a save (the open list was lost that way).
 - **Tenant isolation**: section 4ah (another practice's supplier article
   numbers not readable / addable / linkable) — passed 2026-12-07 (154/154).

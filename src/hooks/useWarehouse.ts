@@ -616,6 +616,35 @@ export async function loadSupplierArticleCodes(supplierId: string): Promise<{ co
   return { codes: new Map(((data ?? []) as Row[]).map((r) => [r.supplier_code as string, r.article_id as string])) };
 }
 
+export interface SupplierArticleCode {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  supplierCode: string;
+  articleId: string;
+}
+
+/** Every remembered supplier article number (Artikli shows them per article). */
+export async function loadAllSupplierArticleCodes(): Promise<{ codes: SupplierArticleCode[]; error?: string }> {
+  const { data, error } = await supabase.from('supplier_article_codes').select('id, supplier_id, supplier_code, article_id, suppliers(name)').order('supplier_code');
+  if (error) return { codes: [], error: error.message };
+  return {
+    codes: ((data ?? []) as Row[]).map((r) => ({
+      id: r.id as string,
+      supplierId: r.supplier_id as string,
+      supplierName: ((r.suppliers as { name?: string } | null)?.name ?? '') as string,
+      supplierCode: r.supplier_code as string,
+      articleId: r.article_id as string,
+    })),
+  };
+}
+
+/** Forgets a supplier article number (picked wrongly). */
+export async function removeSupplierArticleCode(id: string): Promise<{ error?: string }> {
+  const { error } = await supabase.from('supplier_article_codes').delete().eq('id', id);
+  return error ? { error: error.message } : {};
+}
+
 /** Remembers that the supplier's article number is this article of ours. */
 export async function saveSupplierArticleCode(
   practiceId: string | null,
