@@ -357,10 +357,16 @@ export function ReceiptEditor({
       ),
     onStateChange: (state) => patchHeader({ deliveryNoteScan: state }),
     notify: (text, tone) => setMessage({ text, error: tone === 'error' }),
+    mdrEnabled,
   });
 
   function handleCode(text: string): boolean {
     if (deliveryNote.handle(text)) return true;
+    // While the delivery note has unknown articles, a box goes to its line (found by LOT).
+    if (deliveryNote.wantsBox(text)) {
+      void deliveryNote.scanBox(null, text);
+      return true;
+    }
     const scan = parseUdi(text);
     if (scan) {
       const known = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);

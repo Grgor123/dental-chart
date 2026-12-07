@@ -176,9 +176,32 @@ export function joinDeliveryNote(parts: DeliveryNotePart[]): DeliveryNote | null
   };
 }
 
+/** The code read from the product's box for an unknown delivery note line
+ *  (Gregor 2026-12-07: the first time an article arrives, its UDI / EAN must
+ *  be in the system — for stock and MDR). */
+export interface ScannedBox {
+  /** As scanned (stored as the article's extra code when attached). */
+  raw: string;
+  /** Normalised key ("gs1:<GTIN>", "hibc:…"). */
+  key: string;
+  /** A UDI's product part; null for a plain EAN. */
+  udi: { codeType: 'gs1' | 'hibc'; productCode: string } | null;
+  ean: string | null;
+  lot: string | null;
+  expiry: string | null;
+  serial: string | null;
+}
+
 /** A delivered line the app couldn't match to an article yet. */
 export interface PendingDeliveryLine extends DeliveryNoteLine {
   key: string;
+  /** The box's code, once scanned. */
+  box?: ScannedBox | null;
+  /** "Izdelek nima kode" — named without a code. */
+  noCode?: boolean;
+  /** The box's code belongs to this article, which already has another
+   *  number from the supplier — waiting for confirmation. */
+  boxArticleId?: string | null;
 }
 
 /** What a receipt draft keeps about scanned delivery notes (migration 082):

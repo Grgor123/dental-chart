@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react';
+import { parseUdi } from '../../lib/udi';
+import { CameraScanner } from '../materials/CameraScanner';
 import {
   isDeliveryNoteCode,
   joinDeliveryNote,
@@ -8,10 +10,17 @@ import {
   type DeliveryNotePart,
   type DeliveryNoteScanState,
   type PendingDeliveryLine,
+  type ScannedBox,
 } from '../../lib/deliveryNoteCode';
 import {
+  addArticleCode,
+  articleKeys,
+  canAttachToPackaged,
+  codeKey,
   dateSl,
+  findArticleByCode,
   formatQty,
+  scanCodeOf,
   loadSupplierArticleCodes,
   saveSupplierArticleCode,
   type Article,
@@ -29,6 +38,13 @@ import {
 // open list is saved with the draft (stock_documents.delivery_note_scan), so
 // it can be scanned on the phone and named on the computer. Shared by the
 // phone (ReceiptMode) and the computer (ReceiptEditor).
+//
+// The first time an article arrives its box must be scanned (UDI or EAN) —
+// or marked "Izdelek nima kode" — so every article has its code for stock
+// and MDR (Gregor 2026-12-07). A box scanned in the receipt's own scan field
+// finds its line by LOT / SN; a code we already know links the line to that
+// article by itself; a UDI with LOT / expiry makes a new article kept in
+// packages (MDR), whose packages get LOT / expiry from the delivery note.
 
 type Tone = 'ok' | 'warn' | 'error';
 
@@ -56,6 +72,43 @@ export interface DeliveryNoteContext {
   /** The state changed by the user — save it with the draft. */
   onStateChange: (state: DeliveryNoteScanState | null) => void;
   notify: (text: string, tone: Tone) => void;
+  mdrEnabled: boolean;
+}
+
+/** The scanned text as a box code, or null when it isn't a UDI / EAN. */
+export function boxOf(text: string): ScannedBox | null {
+  const key = codeKey(text);
+  if (!key) return null;
+  const udi = parseUdi(text);
+  if (udi) {
+    return {
+      raw: udi.raw,
+      key,
+      udi: { codeType: udi.codeType, productCode: udi.productCode },
+      ean: null,
+      lot: udi.lot ?? null,
+      expiry: udi.expiry ?? null,
+      serial: udi.serial ?? null,
+    };
+  }
+  const digits = text.replace(/\s/g, '');
+  return { raw: digits, key, udi: null, ean: digits, lot: null, expiry: null, serial: null };
+}
+
+/** Does the box carry package data (then the article can be kept in packages)? */
+export function boxHasPackageData(box: ScannedBox): boolean {
+  return !!box.udi && !!(box.lot || box.expiry || box.serial);
+}
+
+function boxText(box: ScannedBox): string {
+  return [
+    box.udi ? `UDI ${box.udi.productCode}` : `EAN ${box.ean}`,
+    box.lot ? `LOT ${box.lot}` : null,
+    box.expiry ? `rok ${dateSl(box.expiry)}` : null,
+    box.serial ? `SN ${box.serial}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: DeliveryNoteScanState | null) {
@@ -65,6 +118,8 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
   const [scan, setScan] = useState<DeliveryNoteScanState>(initial ?? EMPTY);
   const scanRef = useRef(scan);
   const [busy, setBusy] = useState(false);
+  /** The line whose box is being scanned with the camera. */
+  const [scanTarget, setScanTarget] = useState<string | null>(null);
 
   function commit(next: DeliveryNoteScanState) {
     scanRef.current = next;
@@ -218,6 +273,7 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
     const line = pending.lines.find((l) => l.key === key);
     if (!line) return {};
     if (article.issuerId !== c.issuerId) return { error: `»${article.name}« pripada drugemu izdajatelju.` };
+    if (!line.box && !line.noCode) return { error: 'Najprej skenirajte kodo na škatli (ali označite »Izdelek nima kode«).' };
     if (!force) {
       const { codes } = await loadSupplierArticleCodes(pending.supplierId);
       const other = [...codes.entries()].find(([code, id]) => id === article.id && code !== line.supplierCode)?.[0];
@@ -227,6 +283,15 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
         };
       }
     }
+    // The box's code goes onto the article, so it is found by it from now on.
+    if (line.box && !articleKeys(article).includes(line.box.key)) {
+      if (article.productCode && !canAttachToPackaged(line.box)) {
+        return { error: `»${article.name}« se vodi po paketih z drugo kodo UDI — to je drug izdelek. Dodajte nov artikel.` };
+      }
+      const added = await addArticleCode(c.practiceId, article.id, line.box.raw);
+      if (added.error) return { error: added.error };
+      c.articlesHook.reload();
+    }
     const r = await saveSupplierArticleCode(c.practiceId, pending.supplierId, line.supplierCode, article.id);
     if (r.error) return { error: r.error };
     const same = pending.lines.filter((l) => l.supplierCode === line.supplierCode);
@@ -235,13 +300,81 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
     return {};
   }
 
-  /** The unknown line as a new article (kept by quantity). */
-  async function createArticle(key: string, name: string): Promise<PickResult> {
-    if (scanRef.current.pending?.kind !== 'article') return {};
+  /** The unknown line as a new article with its box's code: kept in packages
+   *  (a UDI with LOT / expiry — MDR possible) or by quantity. */
+  async function createArticle(key: string, name: string, options: { packages: boolean; trackMdr: boolean }): Promise<PickResult> {
+    const pending = scanRef.current.pending;
+    if (pending?.kind !== 'article') return {};
     const c = ctx.current;
-    const r = await c.articlesHook.create(c.issuerId, { name, unit: 'kos', forSale: false, consumable: true, trackMdr: false, singleUse: false });
+    const line = pending.lines.find((l) => l.key === key);
+    if (!line) return {};
+    const box = line.box ?? null;
+    if (!box && !line.noCode) return { error: 'Najprej skenirajte kodo na škatli (ali označite »Izdelek nima kode«).' };
+    const fields = { name, unit: 'kos', forSale: false, consumable: true, singleUse: false };
+    const r =
+      box?.udi && options.packages && boxHasPackageData(box)
+        ? await c.articlesHook.createFromScan(c.issuerId, box.udi.codeType, box.udi.productCode, { ...fields, trackMdr: c.mdrEnabled && options.trackMdr })
+        : await c.articlesHook.create(c.issuerId, {
+            ...fields,
+            trackMdr: false,
+            ...(box?.udi ? { scanCode: scanCodeOf(box.udi) } : box?.ean ? { ean: box.ean } : {}),
+          });
     if (r.error || !r.article) return { error: r.error ?? 'Artikla ni mogoče shraniti.' };
     return pickArticle(key, r.article, true);
+  }
+
+  function patchLine(key: string, patch: Partial<PendingDeliveryLine>) {
+    const pending = scanRef.current.pending;
+    if (pending?.kind !== 'article') return;
+    commit({ ...scanRef.current, pending: { ...pending, lines: pending.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) } });
+  }
+
+  /** Is this a box code to be matched to an open delivery note line? */
+  function wantsBox(text: string): boolean {
+    return scanRef.current.pending?.kind === 'article' && !isDeliveryNoteCode(text) && !!boxOf(text);
+  }
+
+  /** A box scanned for a line (key), or in the receipt's scan field (key
+   *  null — found by its LOT / SN, or the only line still without a code). */
+  async function scanBox(key: string | null, text: string): Promise<PickResult> {
+    const pending = scanRef.current.pending;
+    if (pending?.kind !== 'article') return {};
+    const c = ctx.current;
+    const box = boxOf(text);
+    if (!box) return { error: 'To ni koda UDI ali EAN.' };
+    const open = pending.lines.filter((l) => !l.box && !l.noCode);
+    let line = key ? pending.lines.find((l) => l.key === key) : undefined;
+    if (!key) {
+      const byLot = open.filter((l) => (box.lot && l.lot === box.lot) || (box.serial && l.serial === box.serial));
+      line = byLot.length === 1 ? byLot[0] : open.length === 1 ? open[0] : undefined;
+      if (!line) {
+        const msg = open.length
+          ? 'Te škatle ne najdem na dobavnici po LOT — pri ustrezni vrstici spodaj uporabite »Skeniraj škatlo«.'
+          : 'Vse vrstice z dobavnice že imajo kodo — dokončajte jih spodaj.';
+        c.notify(msg, 'warn');
+        return { error: msg };
+      }
+    }
+    if (!line) return {};
+    const lineKey = line.key;
+    const known = findArticleByCode(c.articlesHook.articles.filter((a) => a.issuerId === c.issuerId && !a.archived), text, true);
+    if (known) {
+      patchLine(lineKey, { box, noCode: false, boxArticleId: null });
+      const r = await pickArticle(lineKey, known);
+      if (r.confirm) {
+        patchLine(lineKey, { boxArticleId: known.id });
+        c.notify(r.confirm, 'warn');
+      } else if (r.error) c.notify(r.error, 'error');
+      else c.notify(`✓ MatNr ${line.supplierCode} = ${known.name} (po kodi na škatli) — dodano.`, 'ok');
+      return r;
+    }
+    patchLine(lineKey, { box, noCode: false, boxArticleId: null });
+    if (box.lot && line.lot && box.lot !== line.lot) {
+      c.notify(`MatNr ${line.supplierCode}: LOT na škatli (${box.lot}) se ne ujema z dobavnico (${line.lot}) — je to prava škatla?`, 'warn');
+    } else {
+      c.notify(`MatNr ${line.supplierCode}: koda prebrana (${boxText(box)}) — vpišite naziv novega artikla.`, 'ok');
+    }
+    return {};
   }
 
   /** Leaves a line out of the receipt (or drops a note still waiting for its supplier). */
@@ -255,7 +388,24 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
 
   const pending = scan.pending;
   const openCount = pending?.kind === 'article' ? pending.lines.length : pending ? 1 : 0;
-  return { handle, restore, pending, openCount, busy, chooseSupplier, pickArticle, createArticle, skip };
+  return {
+    handle,
+    restore,
+    pending,
+    openCount,
+    busy,
+    chooseSupplier,
+    pickArticle,
+    createArticle,
+    skip,
+    scanBox,
+    wantsBox,
+    scanTarget,
+    setScanTarget,
+    markNoCode: (key: string) => patchLine(key, { noCode: true, box: null, boxArticleId: null }),
+    clearBox: (key: string) => patchLine(key, { noCode: false, box: null, boxArticleId: null }),
+    mdrEnabled: context.mdrEnabled,
+  };
 }
 
 export type DeliveryNoteReader = ReturnType<typeof useDeliveryNoteReader>;
@@ -340,25 +490,43 @@ export function DeliveryNoteCard({
         Artikli z dobavnice {pending.deliveryNote ?? ''}, ki jih še ne poznam ({pending.lines.length})
       </div>
       <p className="text-xs text-[var(--ink-soft,#45524f)]">
-        Poiščite številko na levi strani dobavnice (MatNr) in vpišite naziv artikla — ali izberite artikel, ki ga že imate. Zapomnim si ga za naslednjič.
-        Seznam ostane shranjen v osnutku, zato ga lahko dokončate tudi na računalniku.
+        Prvič, ko artikel pride: skenirajte kodo na njegovi škatli (UDI ali EAN) — škatlo poiščem po LOT, lahko jih skenirate kar zapored v polje za
+        skeniranje zgoraj, ali pri vrstici z »Skeniraj škatlo«. Znan artikel povežem sam, za novega vpišite naziv (številka MatNr je na levi strani
+        dobavnice). Seznam ostane shranjen v osnutku — dokončate ga lahko tudi na računalniku.
       </p>
       <ul className="flex flex-col divide-y divide-[#f0dca8]">
         {pending.lines.map((line) => (
           <PendingLineRow key={line.key} line={line} reader={reader} articles={articles} {...classes} />
         ))}
       </ul>
+      {reader.scanTarget && (
+        <CameraScanner
+          onClose={() => reader.setScanTarget(null)}
+          onScan={(text) => {
+            const key = reader.scanTarget;
+            reader.setScanTarget(null);
+            void reader.scanBox(key, text);
+          }}
+        />
+      )}
     </div>
   );
 }
 
 function PendingLineRow({ line, reader, articles, inputClass, primaryClass, secondaryClass }: { line: PendingDeliveryLine; reader: DeliveryNoteReader; articles: Article[] } & CardClasses) {
+  const [code, setCode] = useState('');
   const [text, setText] = useState('');
+  const [packages, setPackages] = useState(true);
+  const [trackMdr, setTrackMdr] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ article: Article; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const box = line.box ?? null;
+  const ready = !!box || !!line.noCode;
   const q = text.trim().toLowerCase();
-  const matches = q.length >= 2 ? articles.filter((a) => `${a.sku ?? ''} ${a.name}`.toLowerCase().includes(q)).slice(0, 6) : [];
+  const matches = ready && q.length >= 2 ? articles.filter((a) => `${a.sku ?? ''} ${a.name}`.toLowerCase().includes(q)).slice(0, 6) : [];
+  const conflict = line.boxArticleId ? articles.find((a) => a.id === line.boxArticleId) : undefined;
+  const canPackages = !!box && boxHasPackageData(box);
   const run = async (action: () => Promise<PickResult>, article?: Article) => {
     setBusy(true);
     const r = await action();
@@ -366,6 +534,7 @@ function PendingLineRow({ line, reader, articles, inputClass, primaryClass, seco
     setError(r.error ?? null);
     setConfirm(r.confirm && article ? { article, text: r.confirm } : null);
   };
+  const create = () => run(() => reader.createArticle(line.key, text.trim(), { packages: canPackages && packages, trackMdr }));
 
   return (
     <li className="flex flex-col gap-1.5 py-2">
@@ -375,44 +544,123 @@ function PendingLineRow({ line, reader, articles, inputClass, primaryClass, seco
         </span>
         <span className="text-xs text-[var(--ink-soft,#45524f)]">{deliveryLineText(line)}</span>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && text.trim() && !busy) {
-              e.preventDefault();
-              void run(() => reader.createArticle(line.key, text.trim()));
-            }
-          }}
-          placeholder="Naziv artikla …"
-          aria-label={`Naziv artikla ${line.supplierCode}`}
-          className={`${inputClass} min-w-[200px] flex-1`}
-        />
-        <button type="button" disabled={busy || !text.trim()} onClick={() => void run(() => reader.createArticle(line.key, text.trim()))} className={primaryClass}>
-          Dodaj kot nov artikel
-        </button>
-        <button type="button" disabled={busy} onClick={() => reader.skip(line.key)} className={secondaryClass}>
-          Preskoči
-        </button>
-      </div>
-      {matches.length > 0 && (
-        <div className="flex flex-col">
-          <span className="text-xs text-[var(--muted,#6f7c79)]">Ali je to artikel, ki ga že imate?</span>
-          {matches.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              disabled={busy}
-              onClick={() => void run(() => reader.pickArticle(line.key, a), a)}
-              className="rounded px-2 py-1 text-left text-sm text-[var(--ink,#1c2624)] hover:bg-white active:bg-white"
-            >
-              {a.name}
-              {a.sku && <span className="text-xs text-[var(--muted,#6f7c79)]"> · {a.sku}</span>}
-              <span className="text-xs text-[var(--accent,#2e6e62)]"> — to je ta</span>
-            </button>
-          ))}
+
+      {!ready && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && code.trim() && !busy) {
+                e.preventDefault();
+                const value = code;
+                setCode('');
+                void run(() => reader.scanBox(line.key, value));
+              }
+            }}
+            placeholder="Koda na škatli (UDI ali EAN) …"
+            aria-label={`Koda na škatli ${line.supplierCode}`}
+            className={`${inputClass} min-w-[180px] flex-1 font-mono`}
+          />
+          <button type="button" disabled={busy} onClick={() => reader.setScanTarget(line.key)} className={primaryClass}>
+            Skeniraj škatlo
+          </button>
+          <button type="button" disabled={busy} onClick={() => reader.markNoCode(line.key)} className={secondaryClass}>
+            Izdelek nima kode
+          </button>
+          <button type="button" disabled={busy} onClick={() => reader.skip(line.key)} className={secondaryClass}>
+            Preskoči
+          </button>
         </div>
+      )}
+
+      {ready && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="rounded bg-white px-2 py-1 font-mono text-[var(--ink,#1c2624)]">{box ? boxText(box) : 'Izdelek brez kode'}</span>
+          {box?.lot && line.lot && box.lot !== line.lot && (
+            <span className="text-[var(--danger,#b3261e)]">LOT na škatli ni enak kot na dobavnici ({line.lot}) — preverite škatlo.</span>
+          )}
+          <button type="button" onClick={() => reader.clearBox(line.key)} className="text-[var(--accent,#2e6e62)] hover:underline">
+            Spremeni
+          </button>
+        </div>
+      )}
+
+      {ready && conflict && (
+        <div className="flex flex-col gap-1.5 rounded-lg bg-white p-2 text-sm text-[#6b4a00]">
+          Koda na škatli pripada artiklu »{conflict.name}«, ki ima pri tem dobavitelju že drugo številko. Je MatNr {line.supplierCode} res ta artikel?
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={() => void run(() => reader.pickArticle(line.key, conflict, true))} className={secondaryClass}>
+              Da, to je {conflict.name}
+            </button>
+            <button type="button" onClick={() => reader.clearBox(line.key)} className={secondaryClass}>
+              Ne — skeniram drugo škatlo
+            </button>
+          </div>
+        </div>
+      )}
+
+      {ready && !conflict && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && text.trim() && !busy) {
+                  e.preventDefault();
+                  void create();
+                }
+              }}
+              placeholder="Naziv novega artikla …"
+              aria-label={`Naziv artikla ${line.supplierCode}`}
+              className={`${inputClass} min-w-[200px] flex-1`}
+              autoFocus
+            />
+            <button type="button" disabled={busy || !text.trim()} onClick={() => void create()} className={primaryClass}>
+              Dodaj artikel
+            </button>
+            <button type="button" disabled={busy} onClick={() => reader.skip(line.key)} className={secondaryClass}>
+              Preskoči
+            </button>
+          </div>
+          {canPackages && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--ink-soft,#45524f)]">
+              <label className="flex items-center gap-1.5">
+                <input type="radio" checked={packages} onChange={() => setPackages(true)} />
+                Vodi po paketih (LOT, rok{reader.mdrEnabled ? ', MDR' : ''})
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input type="radio" checked={!packages} onChange={() => setPackages(false)} />
+                Po količini
+              </label>
+              {packages && reader.mdrEnabled && (
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={trackMdr} onChange={(e) => setTrackMdr(e.target.checked)} />
+                  Sledi podatkom MDR (beleži se pri pacientu)
+                </label>
+              )}
+            </div>
+          )}
+          {matches.length > 0 && (
+            <div className="flex flex-col">
+              <span className="text-xs text-[var(--muted,#6f7c79)]">Ali je to artikel, ki ga že imate? (koda se doda k njemu)</span>
+              {matches.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void run(() => reader.pickArticle(line.key, a), a)}
+                  className="rounded px-2 py-1 text-left text-sm text-[var(--ink,#1c2624)] hover:bg-white active:bg-white"
+                >
+                  {a.name}
+                  {a.sku && <span className="text-xs text-[var(--muted,#6f7c79)]"> · {a.sku}</span>}
+                  <span className="text-xs text-[var(--accent,#2e6e62)]"> — to je ta</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       )}
       {confirm && (
         <div className="flex flex-col gap-1.5 rounded-lg bg-white p-2 text-sm text-[#6b4a00]">

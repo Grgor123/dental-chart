@@ -423,11 +423,17 @@ function ReceiptSession({
       setDirty(true);
     },
     notify: (text, tone) => setMessage({ text, tone }),
+    mdrEnabled,
   }, initial.header.deliveryNoteScan);
 
   function handleScan(text: string) {
     setMessage(null);
     if (deliveryNote.handle(text)) return;
+    // While the delivery note has unknown articles, a box goes to its line (found by LOT).
+    if (deliveryNote.wantsBox(text)) {
+      void deliveryNote.scanBox(null, text);
+      return;
+    }
     const scan = parseUdi(text);
     if (scan) {
       const known = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);
@@ -549,7 +555,7 @@ function ReceiptSession({
       <ScanControls
         onScan={handleScan}
         continuous
-        closeCamera={!!newArticle || deliveryNote.pending?.kind === 'supplier'}
+        closeCamera={!!newArticle || deliveryNote.pending?.kind === 'supplier' || !!deliveryNote.scanTarget}
         disabled={!!newArticle || deliveryNote.pending?.kind === 'supplier'}
         label="Skeniraj škatle ali kodo dobavnice"
         status={<MessageCard message={message} />}

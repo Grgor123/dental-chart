@@ -3987,7 +3987,21 @@ receipt.
   already has another number from the same supplier asks first (Gregor's
   first real note: Stripmat 36465 was picked as "Rokavice nitril M", which
   already had 208102); Artikli lists each article's supplier numbers
-  ("dentalversender GmbH 36465 ✕" — ✕ forgets a wrong link). The phone's autosave now saves again when
+  ("dentalversender GmbH 36465 ✕" — ✕ forgets a wrong link).
+  **The box's code is required the first time** (Gregor, after the first
+  real receipt had articles with only supplier numbers — no EAN / UDI for
+  stock and MDR): each open line first needs "Skeniraj škatlo" (its own field
+  for a hand scanner, or the camera) or "Izdelek nima kode". A box scanned in
+  the receipt's own scan field finds its line by LOT / SN (or the only line
+  left). A code already known links the line to that article by itself (a
+  second supplier number asks first); a new code is stored on the line
+  (`box` in the saved list — scan on the phone, name on the computer), with
+  a warning when the box's LOT differs from the note's. "Dodaj artikel":
+  a UDI with LOT / expiry / SN → kept in packages (default; MDR switch) —
+  the packages get LOT / expiry from the note on posting; else by quantity
+  with the code (scan code or EAN). Picking an existing article attaches the
+  box's code to it (a packaged article only takes a code without LOT).
+  The phone's autosave now saves again when
   something changed during a save (the open list was lost that way).
 - **Tenant isolation**: section 4ah (another practice's supplier article
   numbers not readable / addable / linkable) — passed 2026-12-07 (154/154).
