@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`079_email_replies.sql` — all confirmed run (016–019 are the
+`080_packaged_article_codes.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -631,9 +631,10 @@ traceability, see "Material stock and MDR"; 065–067 issuers, FURS per issuer
 and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 "Skladišče"; 076 X-rays and photos, see "X-rays and photos"; 077 the X-ray
 software helper, see "X-ray software helper"; 078–079 hand-written messages
-and email replies, see "Hand-written messages and replies"). `supabase/schema.sql`
+and email replies, see "Hand-written messages and replies"; 080 extra codes
+(EAN) for articles kept in packages, see "Skladišče phase 3"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(079 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(080 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3918,7 +3919,14 @@ package; everything leaves at the average price; no room transfers.
   — picking one adds the code and the box counts on that article; Artikli
   lists the extra codes (✕) with "+ koda drugega proizv.". Lookups:
   `findArticleByCode()` / `articleKeys()` (receipt, Odpiši scan, invoice
-  picker). Packaged articles keep one code (their UDI).
+  picker). **Packaged articles may have extra codes too** (migration 080,
+  Gregor 2026-12-04 — Zeiss lenses carry an EAN and a DataMatrix with a
+  different GTIN): the UDI stays the article's own code; an extra code (EAN,
+  a product-only code — `canAttachToPackaged()`: never a code with LOT /
+  expiry / SN) only FINDS the article — Poglej artikel shows it, receipt /
+  count / write-off answer "skenirajte kvadratno kodo UDI na isti škatli"
+  (`findPackagedByOtherCode()`, `scanUdiMessage()`). Artikli shows them with
+  "+ dodatna koda" for both kinds.
 - **Tenant isolation**: sections 4aa (write-off from another practice's
   warehouse / of its package) and 4ab (switching another practice's article)
   — passed 2026-11-26 (131/131); 4ac (another practice's article codes) —

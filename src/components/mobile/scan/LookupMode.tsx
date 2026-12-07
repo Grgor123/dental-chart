@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { parseUdi, type ParsedUdi } from '../../../lib/udi';
-import { addArticleCode, articleCodeList, findArticleByCode, formatQty, loadArticleBalances, scanCodeOf, useWarehouses, type Article } from '../../../hooks/useWarehouse';
+import { addArticleCode, articleCodeList, canAttachToPackaged, findArticleByCode, formatQty, loadArticleBalances, scanCodeOf, useWarehouses, type Article } from '../../../hooks/useWarehouse';
 import { formatDateSl, isExpired, isoInDays, useMaterialSettings, type MaterialItem } from '../../../hooks/useMaterials';
 import { useRooms } from '../../../hooks/useRooms';
 import { issuerLabel, type Issuer } from '../../../hooks/useIssuers';
@@ -61,7 +61,9 @@ export function LookupMode({
 
   async function show(article: Article, scan: ParsedUdi | null) {
     const balances = article.productCode ? null : await loadArticleBalances(article.id);
-    setResult({ article, scan: article.productCode ? scan : null, balances });
+    // Package details only when the scanned code IS this article's UDI (not its EAN).
+    const ownUdi = !!scan && !!article.productCode && scan.codeType === article.codeType && scan.productCode === article.productCode;
+    setResult({ article, scan: ownUdi ? scan : null, balances });
   }
 
   const packages = useMemo(
@@ -92,7 +94,7 @@ export function LookupMode({
           detailed
           saveLabel="Dodaj artikel"
           cancelLabel="Prekliči"
-          existing={articles.filter((a) => a.issuerId === issuer.id && !a.productCode && !a.archived)}
+          existing={articles.filter((a) => a.issuerId === issuer.id && !a.archived && (!a.productCode || canAttachToPackaged(newArticle.scan)))}
           extra={
             <>
               <p className="text-sm text-[var(--ink,#1c2624)]">Te kode še ni med artikli. Dodajte jo — na zalogo pride s prevzemom.</p>

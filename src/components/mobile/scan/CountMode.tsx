@@ -5,6 +5,8 @@ import {
   dateSl,
   decimalText,
   findArticleByCode,
+  findPackagedByOtherCode,
+  scanUdiMessage,
   formatQty,
   loadCountLines,
   loadWarehousePackages,
@@ -259,6 +261,11 @@ function CountSession({
       const next = (counts.get(article.id) ?? 0) + 1;
       setCount(article.id, next);
       setMessage({ text: `✓ ${article.name}: ${formatQty(next)} ${article.unit}`, tone: 'ok' });
+      return;
+    }
+    const byOtherCode = findPackagedByOtherCode(issuerArticles, text);
+    if (byOtherCode) {
+      setMessage({ text: scanUdiMessage(byOtherCode), tone: 'warn' });
       return;
     }
     setMessage({ text: scan || /^\d{8,14}$/.test(text.replace(/\s/g, '')) ? 'Te kode ni med artikli tega izdajatelja.' : 'To ni koda UDI ali EAN.', tone: 'error' });

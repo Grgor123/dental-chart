@@ -62,7 +62,31 @@ export function findArticleByCode(articles: Article[], text: string, packaged = 
   return articles.find((a) => (packaged || !a.productCode) && !a.archived && articleKeys(a).includes(key)) ?? null;
 }
 
-/** Adds another barcode to an article kept by quantity (another producer — migration 073). */
+/** An article kept in packages that answers to this code through an EXTRA code
+ *  (its EAN, a product-only code — migration 080). Such a code finds the
+ *  article but carries no LOT / expiry, so receiving, counting or writing off
+ *  needs the package's UDI instead. */
+export function findPackagedByOtherCode(articles: Article[], text: string): Article | null {
+  const key = codeKey(text);
+  if (!key) return null;
+  return articles.find((a) => !!a.productCode && !a.archived && articleKeys(a).includes(key)) ?? null;
+}
+
+/** The message for a packaged article scanned by its extra code. */
+export function scanUdiMessage(article: Pick<Article, 'name'>): string {
+  return `»${article.name}« se vodi po paketih — za LOT in rok skenirajte kvadratno kodo UDI na isti škatli.`;
+}
+
+/** May this new code be added to an article kept in packages? Only a code
+ *  without LOT / expiry / SN (an EAN, a product-only code): a full UDI of
+ *  another product must stay its own article, or its packages could never be
+ *  received. Articles kept by quantity take any code. */
+export function canAttachToPackaged(scan: { lot: string | null; expiry: string | null; serial: string | null } | null): boolean {
+  return !scan || (!scan.lot && !scan.expiry && !scan.serial);
+}
+
+/** Adds another barcode to an article (another producer, or the EAN of an
+ *  article kept in packages — migrations 073, 080). */
 export async function addArticleCode(practiceId: string | null, articleId: string, text: string): Promise<{ error?: string }> {
   if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
   const code = codeKey(text);

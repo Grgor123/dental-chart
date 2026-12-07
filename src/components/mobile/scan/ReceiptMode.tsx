@@ -4,7 +4,10 @@ import {
   addArticleCode,
   createReceipt,
   dateSl,
+  canAttachToPackaged,
   findArticleByCode,
+  findPackagedByOtherCode,
+  scanUdiMessage,
   formatNumber,
   formatQty,
   lastPurchase,
@@ -376,15 +379,19 @@ function ReceiptSession({
     if (scan) {
       const known = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);
       const byQuantity = findArticleByCode(issuerArticles, text) ?? findArticleByCode(articlesHook.articles, text);
+      const byOtherCode = findPackagedByOtherCode(articlesHook.articles, text);
       if (known) void addArticle(known, scan);
       else if (byQuantity) void addArticle(byQuantity, null);
+      else if (byOtherCode) setMessage({ text: scanUdiMessage(byOtherCode), tone: 'warn' });
       else setNewArticle({ scan, ean: null });
       return;
     }
     const digits = text.replace(/\s/g, '');
     if (/^\d{8,14}$/.test(digits)) {
       const known = findArticleByCode(issuerArticles, digits) ?? findArticleByCode(articlesHook.articles, digits);
+      const byOtherCode = findPackagedByOtherCode(articlesHook.articles, digits);
       if (known) void addArticle(known, null);
+      else if (byOtherCode) setMessage({ text: scanUdiMessage(byOtherCode), tone: 'warn' });
       else setNewArticle({ scan: null, ean: digits });
       return;
     }
@@ -499,13 +506,17 @@ function ReceiptSession({
         <NewArticleCard
           request={newArticle}
           mdrEnabled={mdrEnabled}
-          existing={issuerArticles.filter((a) => !a.productCode)}
+          existing={issuerArticles.filter((a) => !a.productCode || canAttachToPackaged(newArticle.scan))}
           onCancel={() => setNewArticle(null)}
           onAttach={async (article) => {
             const r = await addArticleCode(practiceId, article.id, newArticle.scan?.raw ?? newArticle.ean ?? '');
             if (r.error) return r.error;
             articlesHook.reload();
             setNewArticle(null);
+            if (article.productCode) {
+              setMessage({ text: `✓ Koda je dodana artiklu ${article.name}. ${scanUdiMessage(article)}`, tone: 'ok' });
+              return null;
+            }
             await addArticle(article, null);
             return null;
           }}
@@ -872,7 +883,7 @@ export function NewArticleCard({
       {extra}
       {existing.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-lg border border-dashed border-[var(--line,#ccd6d4)] p-2">
-          <span className="text-sm text-[var(--ink,#1c2624)]">Je to artikel, ki ga že imate (drug proizvajalec)?</span>
+          <span className="text-sm text-[var(--ink,#1c2624)]">Je to artikel, ki ga že imate (druga koda istega izdelka ali drug proizvajalec)?</span>
           <input value={attachQuery} onChange={(e) => setAttachQuery(e.target.value)} placeholder="Naziv obstoječega artikla …" className={mobileInput} />
           {attachMatches.map((a) => (
             <button

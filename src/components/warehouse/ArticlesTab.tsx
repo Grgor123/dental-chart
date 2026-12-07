@@ -132,6 +132,50 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
     }
   }
 
+
+  // Extra codes of an article (another producer's, or the EAN of an article
+  // kept in packages — migrations 073, 080) with "+ dodatna koda".
+  const extraCodes = (a: Article) => (
+    <>
+    {/* Other producers' codes for the same article (migration 073). */}
+    {a.codes.map((c) => (
+      <span key={c.id} className="flex items-center gap-1 px-1.5 font-mono text-[11px] text-[var(--ink-soft,#45524f)]">
+        {scanCodeLabel(c.code)}
+        <button
+          type="button"
+          aria-label="Odstrani kodo"
+          title="Odstrani to kodo"
+          onClick={async () => {
+            const r = await removeArticleCode(c.id);
+            if (r.error) setMessage({ text: r.error, error: true });
+            else hook.reload();
+          }}
+          className="text-[var(--muted,#6f7c79)] hover:text-[var(--danger,#b3261e)]"
+        >
+          ✕
+        </button>
+      </span>
+    ))}
+    <CommitInput
+      value=""
+      ariaLabel="Dodatna koda"
+      placeholder="+ dodatna koda"
+      className="!py-0 text-xs"
+      onCommit={async (t) => {
+        if (!t.trim()) return;
+        const r = await addArticleCode(practiceId, a.id, t);
+        if (r.error) {
+          setMessage({ text: r.error, error: true });
+          return { error: r.error };
+        }
+        setMessage({ text: `✓ Koda dodana artiklu ${a.name}.`, error: false });
+        hook.reload();
+        return { error: 'clear' };
+      }}
+    />
+    </>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -367,6 +411,8 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                         >
                           → vodi po količini
                         </button>
+                        {/* Its EAN / product-only codes: they find the article, the UDI stays for packages (080). */}
+                        {extraCodes(a)}
                       </>
                     ) : (
                       <>
@@ -387,42 +433,7 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                             </button>
                           </span>
                         )}
-                        {/* Other producers' codes for the same article (migration 073). */}
-                        {a.codes.map((c) => (
-                          <span key={c.id} className="flex items-center gap-1 px-1.5 font-mono text-[11px] text-[var(--ink-soft,#45524f)]">
-                            {scanCodeLabel(c.code)}
-                            <button
-                              type="button"
-                              aria-label="Odstrani kodo"
-                              title="Odstrani to kodo"
-                              onClick={async () => {
-                                const r = await removeArticleCode(c.id);
-                                if (r.error) setMessage({ text: r.error, error: true });
-                                else hook.reload();
-                              }}
-                              className="text-[var(--muted,#6f7c79)] hover:text-[var(--danger,#b3261e)]"
-                            >
-                              ✕
-                            </button>
-                          </span>
-                        ))}
-                        <CommitInput
-                          value=""
-                          ariaLabel="Dodatna koda"
-                          placeholder="+ dodatna koda"
-                          className="!py-0 text-xs"
-                          onCommit={async (t) => {
-                            if (!t.trim()) return;
-                            const r = await addArticleCode(practiceId, a.id, t);
-                            if (r.error) {
-                              setMessage({ text: r.error, error: true });
-                              return { error: r.error };
-                            }
-                            setMessage({ text: `✓ Koda dodana artiklu ${a.name}.`, error: false });
-                            hook.reload();
-                            return { error: 'clear' };
-                          }}
-                        />
+                        {extraCodes(a)}
                       </>
                     )}
                   </td>

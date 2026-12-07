@@ -7,7 +7,10 @@ import {
   cancelStockDocument,
   addArticleCode,
   createReceipt,
+  canAttachToPackaged,
   findArticleByCode,
+  findPackagedByOtherCode,
+  scanUdiMessage,
   scanCodeOf,
   dateSl,
   decimalText,
@@ -324,15 +327,19 @@ export function ReceiptEditor({
       // An article kept by quantity that answers to this code — its own or an
       // extra one (another producer, migrations 072–073).
       const byQuantity = findArticleByCode(issuerArticles, text) ?? findArticleByCode(articlesHook.articles, text);
+      const byOtherCode = findPackagedByOtherCode(articlesHook.articles, text);
       if (known) void addArticle(known, scan);
       else if (byQuantity) void addArticle(byQuantity, null);
+      else if (byOtherCode) setMessage({ text: scanUdiMessage(byOtherCode), error: true });
       else setNewArticle({ scan, ean: null, name: '' });
       return true;
     }
     const digits = text.replace(/\s/g, '');
     if (/^\d{8,14}$/.test(digits)) {
       const known = findArticleByCode(issuerArticles, digits) ?? findArticleByCode(articlesHook.articles, digits);
+      const byOtherCode = findPackagedByOtherCode(articlesHook.articles, digits);
       if (known) void addArticle(known, null);
+      else if (byOtherCode) setMessage({ text: scanUdiMessage(byOtherCode), error: true });
       else setNewArticle({ scan: null, ean: digits, name: '' });
       return true;
     }
@@ -873,14 +880,19 @@ export function ReceiptEditor({
           key={`${newArticle.scan?.raw ?? ''}|${newArticle.ean ?? ''}|${newArticle.name}`}
           request={newArticle}
           mdrEnabled={mdrEnabled}
-          existing={issuerArticles.filter((a) => !a.productCode)}
+          existing={issuerArticles.filter((a) => !a.productCode || canAttachToPackaged(newArticle.scan))}
           onAttach={async (article) => {
-            // Another producer's code for an article we already have (migration 073).
+            // Another code for an article we already have: another producer
+            // (migration 073), or the EAN of an article kept in packages (080).
             const code = newArticle.scan?.raw ?? newArticle.ean ?? '';
             const r = await addArticleCode(practiceId, article.id, code);
             if (r.error) return r.error;
             articlesHook.reload();
             setNewArticle(null);
+            if (article.productCode) {
+              setMessage({ text: `✓ Koda je dodana artiklu ${article.name}. ${scanUdiMessage(article)}`, error: false });
+              return null;
+            }
             await addArticle(article, null);
             setMessage({ text: `✓ Koda je dodana artiklu ${article.name} — naslednjič ga skener najde sam.`, error: false });
             return null;
@@ -1316,7 +1328,7 @@ function NewArticleCard({
       {hasCode && existing.length > 0 && (
         <div className="relative flex flex-col gap-1 rounded border border-dashed border-[var(--line,#ccd6d4)] bg-white p-2 text-xs text-[var(--ink-soft,#45524f)]">
           <span>
-            <strong className="text-[var(--ink,#1c2624)]">Je to artikel, ki ga že imate (drug proizvajalec)?</strong> Poiščite ga — koda se mu doda in
+            <strong className="text-[var(--ink,#1c2624)]">Je to artikel, ki ga že imate (druga koda istega izdelka ali drug proizvajalec)?</strong> Poiščite ga — koda se mu doda in
             šteje se na isto zalogo.
           </span>
           <input

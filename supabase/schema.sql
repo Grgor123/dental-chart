@@ -7792,9 +7792,7 @@ begin
   if not found or v_article.practice_id <> new.practice_id then
     raise exception 'Artikel ne pripada tej ordinaciji.' using errcode = '42501';
   end if;
-  if v_article.product_code is not null then
-    raise exception 'Artikel »%« se vodi po paketih (koda UDI) — dodatne kode ima le artikel, ki se vodi po količini.', v_article.name using errcode = '22023';
-  end if;
+  -- (080) packaged articles may have extra codes too — they only find the article.
   v_owner := public._article_code_owner(new.practice_id, new.code, new.article_id);
   if v_owner is not null then
     raise exception 'To kodo že ima artikel »%«.', v_owner using errcode = '22023';

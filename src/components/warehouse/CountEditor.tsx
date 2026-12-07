@@ -12,6 +12,8 @@ import {
   decimalText,
   deleteStockDraft,
   findArticleByCode,
+  findPackagedByOtherCode,
+  scanUdiMessage,
   formatNumber,
   formatQty,
   loadCountLines,
@@ -290,6 +292,11 @@ export function CountEditor({
       setCount(article.id, decimalText(next));
       setAdded((s) => new Set(s).add(article.id));
       setMessage({ text: `✓ ${article.name}: prešteto ${formatQty(next)}`, error: false });
+      return true;
+    }
+    const byOtherCode = findPackagedByOtherCode(issuerArticles, text);
+    if (byOtherCode) {
+      setMessage({ text: scanUdiMessage(byOtherCode), error: true });
       return true;
     }
     if (scan || /^\d{8,14}$/.test(text.replace(/\s/g, ''))) {

@@ -19,6 +19,8 @@ import {
   postStockDocument,
   saveStockDraft,
   findArticleByCode,
+  findPackagedByOtherCode,
+  scanUdiMessage,
   todayLjubljana,
   useArticles,
   type Article,
@@ -305,7 +307,8 @@ export function OutflowEditor({
       }
       const article = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);
       if (!article) {
-        setMessage({ text: 'Tega izdelka ni med artikli.', error: true });
+        const byOtherCode = findPackagedByOtherCode(articlesHook.articles, text);
+        setMessage({ text: byOtherCode ? scanUdiMessage(byOtherCode) : 'Tega izdelka ni med artikli.', error: true });
         return true;
       }
       if (!header) return true;
@@ -329,7 +332,9 @@ export function OutflowEditor({
     const digits = text.replace(/\s/g, '');
     if (/^\d{8,14}$/.test(digits)) {
       const article = findArticleByCode(issuerArticles, digits);
+      const byOtherCode = article ? null : findPackagedByOtherCode(issuerArticles, digits);
       if (article) void addArticle(article);
+      else if (byOtherCode && kind !== 'issue') setMessage({ text: scanUdiMessage(byOtherCode), error: true });
       else setMessage({ text: `Artikla s kodo EAN ${digits} ni med artikli tega izdajatelja.`, error: true });
       return true;
     }
