@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`080_packaged_article_codes.sql` — all confirmed run (016–019 are the
+`081_supplier_article_codes.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -632,9 +632,10 @@ and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 "Skladišče"; 076 X-rays and photos, see "X-rays and photos"; 077 the X-ray
 software helper, see "X-ray software helper"; 078–079 hand-written messages
 and email replies, see "Hand-written messages and replies"; 080 extra codes
-(EAN) for articles kept in packages, see "Skladišče phase 3"). `supabase/schema.sql`
+(EAN) for articles kept in packages, see "Skladišče phase 3"; 081 the supplier's
+delivery note code, see "Skladišče — delivery note code"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(080 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(081 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -3931,6 +3932,45 @@ package; everything leaves at the average price; no room transfers.
   warehouse / of its package) and 4ab (switching another practice's article)
   — passed 2026-11-26 (131/131); 4ac (another practice's article codes) —
   passed 2026-11-27 (with 4ad: 136/136).
+
+### Skladišče — delivery note code (Prevzem iz kode dobavnice)
+
+**Status: built (2026-12-07) — migration 081 run, isolation 4ah passed
+(154/154); not yet tested by Gregor in the app.** Gregor's request: Dentalversender (the only supplier with it so far)
+prints a large DataMatrix on its Lieferschein; one scan should fill the
+receipt.
+
+- **The code** (`lib/deliveryNoteCode.ts`): ISO/IEC 15434 format 06 with ANSI
+  MH10.8.2 data identifiers, a DESADV. Header `F01`: `12P` DESADV, `9V` our
+  customer number, `K` / `1K` order numbers, `11K` delivery note number. One
+  segment per delivered line (`F02`, `F03` …, each `010I3` + fields): `1P`
+  supplier article number (MatNr), `14D` expiry YYYYMMDD (last day of the
+  month), `1T` LOT, `S` serial, `Q` quantity — **only when more than 1**.
+  A long note is split into several codes (`4F1/2/<id>`, `4F2/2/<id>`, line
+  numbering restarts in each part; only part 1 has the header numbers).
+  Backorders ("Rückstand"), shipping, names and prices are not in it.
+  Verified field by field against two real notes (255594: 1 line; 303390:
+  14 lines in 2 codes). Reader apps / copy-paste drop the GS / RS
+  separators; the parser reads both forms (the run-together one by pattern —
+  a LOT containing "S" or ending in "Q<digits>" could be misread there; the
+  phone camera keeps the separators).
+- **Migration 081**: `suppliers.customer_number` ("Naša št. kupca" in
+  Dobavitelji), `supplier_article_codes` (practice, supplier, supplier's
+  article number → article; trigger checks both belong to the practice;
+  4 RLS policies).
+- **Prevzem, phone and computer** (`components/warehouse/DeliveryNoteReader.tsx`,
+  used by `ReceiptMode` and `ReceiptEditor`): scanning the code (both halves —
+  "prebrana koda 1 od 2 — skenirajte še drugo kodo") sets the supplier by
+  customer number (unknown → "od katerega dobavitelja je?", the number is then
+  saved on the supplier), fills / appends Št. dobavnice, and adds one line per
+  delivered article with quantity, LOT, expiry, SN at the last purchase price.
+  A supplier article number seen for the first time → "neznan artikel":
+  pick an existing article or "Dodaj nov artikel" (kept by quantity) —
+  remembered for that supplier; "Preskoči" leaves the line out. The same
+  note twice on one receipt is refused; a note from another supplier than
+  the chosen one is refused.
+- **Tenant isolation**: section 4ah (another practice's supplier article
+  numbers not readable / addable / linkable) — passed 2026-12-07 (154/154).
 
 ### Skladišče phase 4 — Inventura and Statistika
 

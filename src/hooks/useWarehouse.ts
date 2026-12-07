@@ -511,12 +511,14 @@ export interface Supplier {
   email: string | null;
   phone: string | null;
   note: string | null;
+  /** Our customer number with this supplier (on its delivery note code — 081). */
+  customerNumber: string | null;
   archived: boolean;
 }
 
 export type SupplierFields = Partial<Omit<Supplier, 'id'>>;
 
-const SUPPLIER_COLUMNS = 'id, name, tax_number, vat_registered, address, postal_code, city, country, email, phone, note, archived_at';
+const SUPPLIER_COLUMNS = 'id, name, tax_number, vat_registered, address, postal_code, city, country, email, phone, note, customer_number, archived_at';
 
 function toSupplier(r: Row): Supplier {
   return {
@@ -531,6 +533,7 @@ function toSupplier(r: Row): Supplier {
     email: (r.email as string | null) ?? null,
     phone: (r.phone as string | null) ?? null,
     note: (r.note as string | null) ?? null,
+    customerNumber: (r.customer_number as string | null) ?? null,
     archived: !!r.archived_at,
   };
 }
@@ -548,6 +551,7 @@ function supplierPatch(f: SupplierFields): Row {
   if (f.email !== undefined) p.email = text(f.email);
   if (f.phone !== undefined) p.phone = text(f.phone);
   if (f.note !== undefined) p.note = text(f.note);
+  if (f.customerNumber !== undefined) p.customer_number = text(f.customerNumber);
   if (f.archived !== undefined) p.archived_at = f.archived ? new Date().toISOString() : null;
   return p;
 }
@@ -602,6 +606,30 @@ export function useSuppliers() {
   }, []);
 
   return { suppliers, loading, error, create, update };
+}
+
+/** Our articles by the supplier's own article numbers (081): code → article id. */
+export async function loadSupplierArticleCodes(supplierId: string): Promise<{ codes: Map<string, string>; error?: string }> {
+  const { data, error } = await supabase.from('supplier_article_codes').select('supplier_code, article_id').eq('supplier_id', supplierId);
+  if (error) return { codes: new Map(), error: error.message };
+  return { codes: new Map(((data ?? []) as Row[]).map((r) => [r.supplier_code as string, r.article_id as string])) };
+}
+
+/** Remembers that the supplier's article number is this article of ours. */
+export async function saveSupplierArticleCode(
+  practiceId: string | null,
+  supplierId: string,
+  supplierCode: string,
+  articleId: string,
+): Promise<{ error?: string }> {
+  if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+  const { error } = await supabase
+    .from('supplier_article_codes')
+    .upsert(
+      { practice_id: practiceId, supplier_id: supplierId, supplier_code: supplierCode.trim(), article_id: articleId },
+      { onConflict: 'practice_id,supplier_id,supplier_code' },
+    );
+  return error ? { error: warehouseError(error.message) } : {};
 }
 
 // ---------------------------------------------------------------- Warehouses

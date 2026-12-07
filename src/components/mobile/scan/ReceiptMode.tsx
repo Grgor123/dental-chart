@@ -29,6 +29,8 @@ import {
 import { isExpired } from '../../../hooks/useMaterials';
 import { issuerLabel, type Issuer } from '../../../hooks/useIssuers';
 import { usePracticeContext } from '../../../contexts/PracticeContext';
+import { DeliveryNoteCard, useDeliveryNoteReader } from '../../warehouse/DeliveryNoteReader';
+import type { DeliveryNoteLine } from '../../../lib/deliveryNoteCode';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButton, secondaryButton, type Message } from './parts';
 
@@ -323,21 +325,27 @@ function ReceiptSession({
     setDirty(true);
   }
 
-  async function addArticle(article: Article, scan: ParsedUdi | null) {
+  /** One more of an article — or, from a delivery note, its delivered
+   *  quantity with LOT / expiry / SN (DeliveryNoteReader). */
+  async function addArticle(article: Article, scan: ParsedUdi | null, delivered?: DeliveryNoteLine) {
     if (article.issuerId !== issuer.id) {
       setMessage({ text: `»${article.name}« pripada drugemu izdajatelju — prevzemite ga v njegovem skladišču.`, tone: 'error' });
       return;
     }
-    const lot = scan?.lot ?? null;
-    const expiry = scan?.expiry ?? null;
-    const serial = scan?.serial ?? null;
+    const lot = delivered ? delivered.lot : (scan?.lot ?? null);
+    const expiry = delivered ? delivered.expiry : (scan?.expiry ?? null);
+    const serial = delivered ? delivered.serial : (scan?.serial ?? null);
+    const qty = delivered?.quantity ?? 1;
     const current = linesRef.current;
     const same = current.find(
-      (l) => l.articleId === article.id && (article.productCode ? !serial && !l.serial && l.lot === lot && l.expiryDate === expiry : true)
+      (l) =>
+        l.articleId === article.id &&
+        (article.productCode || delivered ? !serial && !l.serial && l.lot === lot && l.expiryDate === expiry : true)
     );
     if (same) {
-      setQty(same.key, same.quantity + 1);
-      setMessage({ text: `✓ ${article.name}: ${formatQty(same.quantity + 1)} ${article.unit}`, tone: 'ok' });
+      linesRef.current = current.map((l) => (l.key === same.key ? { ...l, quantity: same.quantity + qty } : l));
+      setQty(same.key, same.quantity + qty);
+      if (!delivered) setMessage({ text: `✓ ${article.name}: ${formatQty(same.quantity + 1)} ${article.unit}`, tone: 'ok' });
       return;
     }
     if (serial && current.some((l) => l.articleId === article.id && l.serial === serial)) {
@@ -348,7 +356,7 @@ function ReceiptSession({
     const line: DocumentLine = {
       key: newKey(),
       articleId: article.id,
-      quantity: 1,
+      quantity: qty,
       unitPrice: last?.unitPrice ?? article.lastPurchasePrice ?? 0,
       discountPercent: last?.discountPercent ?? 0,
       vatRate: last?.vatRate ?? 22,
@@ -363,8 +371,10 @@ function ReceiptSession({
       lineVat: null,
       lineCost: null,
     };
+    linesRef.current = [...linesRef.current, line];
     setLines((list) => [...list, line]);
     setDirty(true);
+    if (delivered) return;
     setMessage({
       text: `✓ ${article.name}${lot ? `, LOT ${lot}` : ''}${expiry ? `, rok ${dateSl(expiry)}` : ''}${serial ? `, SN ${serial}` : ''}${
         isExpired(expiry) ? ' — POTEKEL!' : ''
@@ -373,8 +383,30 @@ function ReceiptSession({
     });
   }
 
+  const deliveryNote = useDeliveryNoteReader({
+    practiceId,
+    issuerId: issuer.id,
+    articlesHook,
+    suppliersHook,
+    supplierId: header.supplierId,
+    setSupplierId: (id) => {
+      headerRef.current = { ...headerRef.current, supplierId: id };
+      setHeader((h) => ({ ...h, supplierId: id }));
+      setDirty(true);
+    },
+    deliveryNoteNumber: header.deliveryNoteNumber,
+    setDeliveryNoteNumber: (value) => {
+      headerRef.current = { ...headerRef.current, deliveryNoteNumber: value };
+      setHeader((h) => ({ ...h, deliveryNoteNumber: value }));
+      setDirty(true);
+    },
+    addLine: (article, line) => addArticle(article, null, line),
+    notify: (text, tone) => setMessage({ text, tone }),
+  });
+
   function handleScan(text: string) {
     setMessage(null);
+    if (deliveryNote.handle(text)) return;
     const scan = parseUdi(text);
     if (scan) {
       const known = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);
@@ -496,12 +528,20 @@ function ReceiptSession({
       <ScanControls
         onScan={handleScan}
         continuous
-        closeCamera={!!newArticle}
-        disabled={!!newArticle}
-        label="Skeniraj škatle"
+        closeCamera={!!newArticle || !!deliveryNote.pending}
+        disabled={!!newArticle || !!deliveryNote.pending}
+        label="Skeniraj škatle ali kodo dobavnice"
         status={<MessageCard message={message} />}
       />
       {!newArticle && <MessageCard message={message} />}
+      <DeliveryNoteCard
+        reader={deliveryNote}
+        articles={issuerArticles}
+        suppliers={suppliers}
+        inputClass={mobileInput}
+        primaryClass={primaryButton}
+        secondaryClass={secondaryButton}
+      />
       {newArticle && (
         <NewArticleCard
           request={newArticle}

@@ -93,7 +93,7 @@ export function SuppliersTab() {
         <p className="text-sm italic text-[var(--muted,#6f7c79)]">{hook.suppliers.length ? 'Ni zadetkov.' : 'Še ni dobaviteljev.'}</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-sm">
+          <table className="w-full min-w-[1080px] text-left text-sm">
             <thead>
               <tr className="border-b border-[var(--ink,#1c2624)] text-xs text-[var(--ink-soft,#45524f)]">
                 <th className="py-1.5 pr-2">Naziv</th>
@@ -104,6 +104,7 @@ export function SuppliersTab() {
                 <th className="py-1.5 pr-2">Kraj</th>
                 <th className="py-1.5 pr-2">E-pošta</th>
                 <th className="py-1.5 pr-2">Telefon</th>
+                <th className="py-1.5 pr-2" title="Naša številka kupca pri dobavitelju — po njej se prepozna koda na dobavnici">Naša št. kupca</th>
                 <th className="py-1.5" />
               </tr>
             </thead>
@@ -138,6 +139,9 @@ export function SuppliersTab() {
                   </td>
                   <td className="w-36 py-0.5 pr-2">
                     <CommitInput value={s.phone ?? ''} ariaLabel="Telefon" onCommit={(t) => save(s.id, { phone: t })} />
+                  </td>
+                  <td className="w-28 py-0.5 pr-2">
+                    <CommitInput value={s.customerNumber ?? ''} ariaLabel="Naša številka kupca" onCommit={(t) => save(s.id, { customerNumber: t })} />
                   </td>
                   <td className="py-0.5 text-right">
                     {s.archived ? (

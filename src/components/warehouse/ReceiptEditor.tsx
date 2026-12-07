@@ -36,6 +36,8 @@ import { CameraScanner } from '../materials/CameraScanner';
 import { usePracticeContext } from '../../contexts/PracticeContext';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
+import { DeliveryNoteCard, useDeliveryNoteReader } from './DeliveryNoteReader';
+import type { DeliveryNoteLine } from '../../lib/deliveryNoteCode';
 import { FIELD_INPUT, Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
 
 // One stock document (migrations 068–069). A draft Prevzem is typed in from
@@ -157,6 +159,9 @@ export function ReceiptEditor({
   const [header, setHeader] = useState<DraftHeader | null>(null);
   const [headerText, setHeaderText] = useState<HeaderText>({ discountText: '', extraText: '', invoiceTotalText: '' });
   const [lines, setLines] = useState<EditLine[]>([]);
+  // Lines as of the last change — several delivery note lines are added in one go.
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
   const [dirty, setDirty] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
@@ -272,21 +277,26 @@ export function ReceiptEditor({
     Math.abs(invoiceTotal - amounts.totalBeforeAdjustment) <= MAX_ADJUSTMENT;
 
   /** Adds an article (or one more of it). A scanned package keeps its LOT / expiry / SN. */
-  async function addArticle(article: Article, scan: ParsedUdi | null) {
+  async function addArticle(article: Article, scan: ParsedUdi | null, delivered?: DeliveryNoteLine) {
     if (article.issuerId !== issuer.id) {
       setMessage({ text: `»${article.name}« pripada drugemu izdajatelju — prevzemite ga v njegovem skladišču.`, error: true });
       return;
     }
-    const lot = scan?.lot ?? null;
-    const expiry = scan?.expiry ?? null;
-    const serial = scan?.serial ?? null;
+    const lot = delivered ? delivered.lot : (scan?.lot ?? null);
+    const expiry = delivered ? delivered.expiry : (scan?.expiry ?? null);
+    const serial = delivered ? delivered.serial : (scan?.serial ?? null);
+    const addQty = delivered?.quantity ?? 1;
+    const lines = linesRef.current;
     const same = lines.find(
-      (l) => l.articleId === article.id && (article.productCode ? !serial && !l.serial && l.lot === lot && l.expiryDate === expiry : true),
+      (l) =>
+        l.articleId === article.id &&
+        (article.productCode || delivered ? !serial && !l.serial && l.lot === lot && l.expiryDate === expiry : true),
     );
     if (same) {
-      const qty = (parseDecimal(same.qtyText) ?? 0) + 1;
+      const qty = (parseDecimal(same.qtyText) ?? 0) + addQty;
+      linesRef.current = lines.map((l) => (l.key === same.key ? { ...l, quantity: qty, qtyText: decimalText(qty) } : l));
       patchLine(same.key, { quantity: qty, qtyText: decimalText(qty) });
-      setMessage({ text: `✓ ${article.name}: količina ${formatQty(qty)}`, error: false });
+      if (!delivered) setMessage({ text: `✓ ${article.name}: količina ${formatQty(qty)}`, error: false });
       return;
     }
     if (serial && lines.some((l) => l.articleId === article.id && l.serial === serial)) {
@@ -297,7 +307,7 @@ export function ReceiptEditor({
     const line = toEdit({
       key: newKey(),
       articleId: article.id,
-      quantity: 1,
+      quantity: addQty,
       unitPrice: last?.unitPrice ?? article.lastPurchasePrice ?? 0,
       discountPercent: last?.discountPercent ?? 0,
       vatRate: last?.vatRate ?? 22,
@@ -312,15 +322,31 @@ export function ReceiptEditor({
       lineVat: null,
       lineCost: null,
     });
+    linesRef.current = [...linesRef.current, line];
     setLines((list) => [...list, line]);
     setDirty(true);
+    if (delivered) return;
     setMessage({
       text: `✓ Dodano: ${article.name}${lot ? `, LOT ${lot}` : ''}${expiry ? `, rok ${dateSl(expiry)}` : ''}${serial ? `, SN ${serial}` : ''}`,
       error: false,
     });
   }
 
+  const deliveryNote = useDeliveryNoteReader({
+    practiceId,
+    issuerId: issuer.id,
+    articlesHook,
+    suppliersHook,
+    supplierId: header?.supplierId ?? null,
+    setSupplierId: (id) => patchHeader({ supplierId: id }),
+    deliveryNoteNumber: header?.deliveryNoteNumber ?? '',
+    setDeliveryNoteNumber: (value) => patchHeader({ deliveryNoteNumber: value }),
+    addLine: (article, line) => addArticle(article, null, line),
+    notify: (text, tone) => setMessage({ text, error: tone === 'error' }),
+  });
+
   function handleCode(text: string): boolean {
+    if (deliveryNote.handle(text)) return true;
     const scan = parseUdi(text);
     if (scan) {
       const known = articlesHook.articles.find((a) => a.codeType === scan.codeType && a.productCode === scan.productCode);
@@ -869,12 +895,20 @@ export function ReceiptEditor({
       {editable && (
         <ArticleEntry
           articles={issuerArticles}
-          disabled={busy || !!newArticle}
+          disabled={busy || !!newArticle || !!deliveryNote.pending}
           onCode={handleCode}
           onPick={(a) => void addArticle(a, null)}
           onCreate={(name) => setNewArticle({ scan: null, ean: null, name })}
         />
       )}
+      <DeliveryNoteCard
+        reader={deliveryNote}
+        articles={issuerArticles}
+        suppliers={suppliersHook.suppliers}
+        inputClass={FIELD_INPUT}
+        primaryClass={PRIMARY_BUTTON}
+        secondaryClass={SECONDARY_BUTTON}
+      />
       {newArticle && (
         <NewArticleCard
           key={`${newArticle.scan?.raw ?? ''}|${newArticle.ean ?? ''}|${newArticle.name}`}

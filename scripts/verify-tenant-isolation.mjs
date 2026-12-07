@@ -958,6 +958,33 @@ async function main() {
     }
   }
 
+  // 4ah. Supplier article numbers (081_supplier_article_codes.sql) — account 2
+  // can't read account 1's, write one into account 1's practice, or link its
+  // own row to account 1's supplier / article.
+  if (account1PracticeId) {
+    const { data: leakedCodes } = await client2.from('supplier_article_codes').select('id').eq('practice_id', account1PracticeId).limit(5);
+    check("account 2 cannot read account 1's supplier_article_codes", !leakedCodes || leakedCodes.length === 0, `${leakedCodes?.length ?? 0} row(s) visible`);
+    const { data: account1Supplier } = await client1.from('suppliers').select('id').limit(1).maybeSingle();
+    const { data: account1Article } = await client1.from('material_products').select('id').limit(1).maybeSingle();
+    if (account1Supplier && account1Article) {
+      const { error: codeSpoof } = await client2.from('supplier_article_codes').insert({
+        practice_id: account1PracticeId,
+        supplier_id: account1Supplier.id,
+        supplier_code: 'VERIFY',
+        article_id: account1Article.id,
+      });
+      check("account 2 cannot add a supplier article number in account 1's practice", !!codeSpoof, codeSpoof ? codeSpoof.message : 'insert unexpectedly succeeded');
+      const { data: account2Practice } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+      const { error: linkSpoof } = await client2.from('supplier_article_codes').insert({
+        practice_id: account2Practice?.practice_id,
+        supplier_id: account1Supplier.id,
+        supplier_code: 'VERIFY',
+        article_id: account1Article.id,
+      });
+      check("account 2 cannot link its supplier article number to account 1's supplier / article", !!linkSpoof, linkSpoof ? linkSpoof.message : 'insert unexpectedly succeeded');
+    }
+  }
+
   // 4z. Sales (070_warehouse_sales.sql) — account 2 can't sell account 1's
   // article on its own invoice (that would move account 1's stock on issue),
   // and can't switch account 1's issuer to "no buyer name".
