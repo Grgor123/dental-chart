@@ -29,7 +29,7 @@ import {
 import { isExpired } from '../../../hooks/useMaterials';
 import { issuerLabel, type Issuer } from '../../../hooks/useIssuers';
 import { usePracticeContext } from '../../../contexts/PracticeContext';
-import { DeliveryNoteCard, useDeliveryNoteReader } from '../../warehouse/DeliveryNoteReader';
+import { DeliveryNoteCard, deliveryNoteProblem, useDeliveryNoteReader } from '../../warehouse/DeliveryNoteReader';
 import type { DeliveryNoteLine } from '../../../lib/deliveryNoteCode';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButton, secondaryButton, type Message } from './parts';
@@ -63,6 +63,7 @@ function headerOf(doc: StockDocument): DraftHeader {
     supplierDocNumber: doc.supplierDocNumber ?? '',
     supplierDocDate: doc.supplierDocDate ?? '',
     deliveryNoteNumber: doc.deliveryNoteNumber ?? '',
+    deliveryNoteScan: doc.deliveryNoteScan,
     note: doc.note ?? '',
     discountPercent: doc.discountPercent,
     extraCosts: doc.extraCosts,
@@ -292,6 +293,8 @@ function ReceiptSession({
 
   function problem(): string | null {
     if (!header.supplierId) return 'Izberite dobavitelja.';
+    const fromNote = deliveryNoteProblem(deliveryNote);
+    if (fromNote) return fromNote;
     if (lines.length === 0) return 'Skenirajte vsaj eno škatlo.';
     for (const l of lines) {
       if (!(l.unitPrice >= 0)) return `${articleById.get(l.articleId)?.name ?? 'Artikel'}: vnesite ceno (lahko 0).`;
@@ -401,8 +404,15 @@ function ReceiptSession({
       setDirty(true);
     },
     addLine: (article, line) => addArticle(article, null, line),
+    hasLine: (article, line) =>
+      linesRef.current.some((l) => l.articleId === article.id && l.lot === line.lot && l.expiryDate === line.expiry && l.serial === line.serial),
+    onStateChange: (state) => {
+      headerRef.current = { ...headerRef.current, deliveryNoteScan: state };
+      setHeader((h) => ({ ...h, deliveryNoteScan: state }));
+      setDirty(true);
+    },
     notify: (text, tone) => setMessage({ text, tone }),
-  });
+  }, initial.header.deliveryNoteScan);
 
   function handleScan(text: string) {
     setMessage(null);
@@ -528,8 +538,8 @@ function ReceiptSession({
       <ScanControls
         onScan={handleScan}
         continuous
-        closeCamera={!!newArticle || !!deliveryNote.pending}
-        disabled={!!newArticle || !!deliveryNote.pending}
+        closeCamera={!!newArticle || deliveryNote.pending?.kind === 'supplier'}
+        disabled={!!newArticle || deliveryNote.pending?.kind === 'supplier'}
         label="Skeniraj škatle ali kodo dobavnice"
         status={<MessageCard message={message} />}
       />

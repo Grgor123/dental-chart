@@ -1,5 +1,14 @@
 import { useRef, useState } from 'react';
-import { isDeliveryNoteCode, joinDeliveryNote, parseDeliveryNoteCode, type DeliveryNote, type DeliveryNoteLine, type DeliveryNotePart } from '../../lib/deliveryNoteCode';
+import {
+  isDeliveryNoteCode,
+  joinDeliveryNote,
+  parseDeliveryNoteCode,
+  type DeliveryNote,
+  type DeliveryNoteLine,
+  type DeliveryNotePart,
+  type DeliveryNoteScanState,
+  type PendingDeliveryLine,
+} from '../../lib/deliveryNoteCode';
 import {
   dateSl,
   formatQty,
@@ -10,15 +19,20 @@ import {
   type useSuppliers,
 } from '../../hooks/useWarehouse';
 
-// Prevzem from a supplier's delivery note code (migration 081, Gregor
+// Prevzem from a supplier's delivery note code (migrations 081–082, Gregor
 // 2026-12-07 — Dentalversender). Scanning the DataMatrix (both halves of a
 // long note) fills the delivery note number, the supplier (by our customer
 // number with them) and one line per delivered article with quantity, LOT,
-// expiry and serial. The supplier's article number is matched to our article
-// the first time by hand and remembered (supplier_article_codes). Shared by
-// the phone (ReceiptMode) and the computer (ReceiptEditor).
+// expiry and serial. A supplier article number seen for the first time is
+// listed under "Artikli z dobavnice, ki jih še ne poznam" until it is named;
+// the answer is remembered for that supplier (supplier_article_codes). The
+// open list is saved with the draft (stock_documents.delivery_note_scan), so
+// it can be scanned on the phone and named on the computer. Shared by the
+// phone (ReceiptMode) and the computer (ReceiptEditor).
 
 type Tone = 'ok' | 'warn' | 'error';
+
+const EMPTY: DeliveryNoteScanState = { done: [], pending: null };
 
 export interface DeliveryNoteContext {
   practiceId: string | null;
@@ -31,20 +45,33 @@ export interface DeliveryNoteContext {
   setDeliveryNoteNumber: (value: string) => void;
   /** Adds the delivered quantity of an article (with its LOT / expiry / SN). */
   addLine: (article: Article, line: DeliveryNoteLine) => Promise<void>;
+  /** Is this article with this LOT / expiry / SN already on the receipt? */
+  hasLine: (article: Article, line: DeliveryNoteLine) => boolean;
+  /** The state changed by the user — save it with the draft. */
+  onStateChange: (state: DeliveryNoteScanState | null) => void;
   notify: (text: string, tone: Tone) => void;
 }
 
-export type DeliveryNotePending =
-  | { kind: 'supplier'; note: DeliveryNote }
-  | { kind: 'article'; note: DeliveryNote; supplierId: string; queue: DeliveryNoteLine[]; total: number };
-
-export function useDeliveryNoteReader(context: DeliveryNoteContext) {
+export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: DeliveryNoteScanState | null) {
   const ctx = useRef(context);
   ctx.current = context;
   const parts = useRef<DeliveryNotePart[]>([]);
-  const done = useRef(new Set<string>());
-  const [pending, setPending] = useState<DeliveryNotePending | null>(null);
+  const [scan, setScan] = useState<DeliveryNoteScanState>(initial ?? EMPTY);
+  const scanRef = useRef(scan);
   const [busy, setBusy] = useState(false);
+
+  function commit(next: DeliveryNoteScanState) {
+    scanRef.current = next;
+    setScan(next);
+    ctx.current.onStateChange(next.done.length || next.pending ? next : null);
+  }
+
+  /** A loaded draft's state (the computer loads the document after mounting). */
+  function restore(state: DeliveryNoteScanState | null) {
+    parts.current = [];
+    scanRef.current = state ?? EMPTY;
+    setScan(scanRef.current);
+  }
 
   /** Handles a scan if it is a delivery note code; false otherwise. */
   function handle(text: string): boolean {
@@ -55,7 +82,7 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext) {
       c.notify('Kode dobavnice ni mogoče prebrati — poskusite znova.', 'error');
       return true;
     }
-    if (done.current.has(part.id)) {
+    if (scanRef.current.done.includes(part.id)) {
       c.notify('Ta dobavnica je že prebrana na tem prevzemu.', 'warn');
       return true;
     }
@@ -71,8 +98,8 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext) {
       return true;
     }
     parts.current = [];
-    if (pending) {
-      c.notify('Najprej dokončajte prejšnjo dobavnico spodaj.', 'warn');
+    if (scanRef.current.pending?.kind === 'supplier') {
+      c.notify('Najprej izberite dobavitelja prejšnje dobavnice spodaj.', 'warn');
       return true;
     }
     const bySupplier = note.customerNumber
@@ -88,32 +115,37 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext) {
     } else if (!note.customerNumber && c.supplierId) {
       void apply(note, c.supplierId);
     } else {
-      setPending({ kind: 'supplier', note });
+      commit({ ...scanRef.current, pending: { kind: 'supplier', note } });
     }
     return true;
   }
 
   /** The supplier picked for a note whose customer number we didn't know yet. */
   async function chooseSupplier(supplierId: string) {
+    const pending = scanRef.current.pending;
     if (pending?.kind !== 'supplier') return;
     const c = ctx.current;
-    const note = pending.note;
     setBusy(true);
-    if (note.customerNumber) {
-      const r = await c.suppliersHook.update(supplierId, { customerNumber: note.customerNumber });
+    if (pending.note.customerNumber) {
+      const r = await c.suppliersHook.update(supplierId, { customerNumber: pending.note.customerNumber });
       if (r.error) {
         setBusy(false);
         c.notify(r.error, 'error');
         return;
       }
     }
-    setPending(null);
+    commit({ ...scanRef.current, pending: null });
     setBusy(false);
-    await apply(note, supplierId);
+    await apply(pending.note, supplierId);
   }
 
   async function apply(note: DeliveryNote, supplierId: string) {
     const c = ctx.current;
+    const open = scanRef.current.pending;
+    if (open?.kind === 'article' && open.supplierId !== supplierId) {
+      c.notify('Najprej dokončajte neznane artikle prejšnje dobavnice (drug dobavitelj).', 'warn');
+      return;
+    }
     setBusy(true);
     if (c.supplierId !== supplierId) c.setSupplierId(supplierId);
     if (note.deliveryNote) {
@@ -127,23 +159,32 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext) {
       c.notify(error, 'error');
       return;
     }
-    done.current.add(note.id);
-    const queue: DeliveryNoteLine[] = [];
+    // A note whose number is already on the receipt was read before (also by
+    // an app version that didn't remember it): lines already there stay as they are.
+    const readBefore = !!note.deliveryNote && c.deliveryNoteNumber.split(/[,\s]+/).includes(note.deliveryNote);
+    const unknown: PendingDeliveryLine[] = [];
     let added = 0;
-    for (const line of note.lines) {
+    let kept = 0;
+    for (const [i, line] of note.lines.entries()) {
       const articleId = codes.get(line.supplierCode);
       const article = articleId ? c.articlesHook.articles.find((a) => a.id === articleId && !a.archived && a.issuerId === c.issuerId) : undefined;
-      if (article) {
+      if (article && readBefore && ctx.current.hasLine(article, line)) kept++;
+      else if (article) {
         await ctx.current.addLine(article, line);
         added++;
-      } else queue.push(line);
+      } else unknown.push({ ...line, key: `${note.id}:${i}` });
     }
+    const earlier = scanRef.current.pending?.kind === 'article' ? scanRef.current.pending.lines : [];
+    const lines = [...earlier, ...unknown];
+    commit({
+      done: [...scanRef.current.done, note.id],
+      pending: lines.length ? { kind: 'article', supplierId, deliveryNote: note.deliveryNote, lines } : null,
+    });
     setBusy(false);
-    const head = `Dobavnica ${note.deliveryNote ?? ''}`.trim();
-    if (queue.length) {
-      setPending({ kind: 'article', note, supplierId, queue, total: queue.length });
+    const head = `Dobavnica ${note.deliveryNote ?? ''}`.trim() + (kept ? ` (${kept} vrstic je že bilo na prevzemu)` : '');
+    if (unknown.length) {
       c.notify(
-        `${head}: ${added ? `dodanih ${added} vrstic, ` : ''}${queue.length} ${queue.length === 1 ? 'artikla' : 'artiklov'} še ne poznam — izberite ${queue.length === 1 ? 'ga' : 'jih'} spodaj (prvič, nato si jih zapomnim).`,
+        `${head}: ${added ? `dodanih ${added} vrstic, ` : ''}${unknown.length} ${unknown.length === 1 ? 'artikla' : 'artiklov'} še ne poznam — poimenujte ${unknown.length === 1 ? 'ga' : 'jih'} spodaj (tudi kasneje ali na računalniku; nato si jih zapomnim).`,
         'warn',
       );
     } else {
@@ -151,45 +192,63 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext) {
     }
   }
 
-  function next(state: Extract<DeliveryNotePending, { kind: 'article' }>) {
-    const queue = state.queue.slice(1);
-    if (queue.length) setPending({ ...state, queue });
-    else {
-      setPending(null);
-      ctx.current.notify(`✓ Dobavnica ${state.note.deliveryNote ?? ''} je prebrana. Preverite količine in cene.`, 'ok');
-    }
+  /** Removes lines from the open list; tells when it is empty. */
+  function resolve(keys: string[]) {
+    const pending = scanRef.current.pending;
+    if (pending?.kind !== 'article') return;
+    const lines = pending.lines.filter((l) => !keys.includes(l.key));
+    commit({ ...scanRef.current, pending: lines.length ? { ...pending, lines } : null });
+    if (!lines.length) ctx.current.notify('✓ Vsi artikli z dobavnice so na prevzemu. Preverite količine in cene.', 'ok');
   }
 
-  /** The current unknown line is this article of ours — remembered for the supplier. */
-  async function pickArticle(article: Article): Promise<string | null> {
+  /** This unknown line is this article of ours — remembered for the supplier.
+   *  Other open lines with the same supplier article number (another LOT) follow. */
+  async function pickArticle(key: string, article: Article): Promise<string | null> {
+    const pending = scanRef.current.pending;
     if (pending?.kind !== 'article') return null;
     const c = ctx.current;
-    const line = pending.queue[0];
+    const line = pending.lines.find((l) => l.key === key);
+    if (!line) return null;
+    if (article.issuerId !== c.issuerId) return `»${article.name}« pripada drugemu izdajatelju.`;
     const r = await saveSupplierArticleCode(c.practiceId, pending.supplierId, line.supplierCode, article.id);
     if (r.error) return r.error;
-    await c.addLine(article, line);
-    next(pending);
+    const same = pending.lines.filter((l) => l.supplierCode === line.supplierCode);
+    for (const l of same) await c.addLine(article, l);
+    resolve(same.map((l) => l.key));
     return null;
   }
 
-  /** The current unknown line as a new article (kept by quantity). */
-  async function createArticle(name: string): Promise<string | null> {
-    if (pending?.kind !== 'article') return null;
+  /** The unknown line as a new article (kept by quantity). */
+  async function createArticle(key: string, name: string): Promise<string | null> {
+    if (scanRef.current.pending?.kind !== 'article') return null;
     const c = ctx.current;
     const r = await c.articlesHook.create(c.issuerId, { name, unit: 'kos', forSale: false, consumable: true, trackMdr: false, singleUse: false });
     if (r.error || !r.article) return r.error ?? 'Artikla ni mogoče shraniti.';
-    return pickArticle(r.article);
+    return pickArticle(key, r.article);
   }
 
-  function skip() {
-    if (pending?.kind === 'article') next(pending);
-    else setPending(null);
+  /** Leaves a line out of the receipt (or drops a note still waiting for its supplier). */
+  function skip(key?: string) {
+    const pending = scanRef.current.pending;
+    if (pending?.kind === 'article' && key) resolve([key]);
+    else if (pending?.kind === 'supplier') {
+      commit({ ...scanRef.current, pending: null });
+    }
   }
 
-  return { handle, pending, busy, chooseSupplier, pickArticle, createArticle, skip };
+  const pending = scan.pending;
+  const openCount = pending?.kind === 'article' ? pending.lines.length : pending ? 1 : 0;
+  return { handle, restore, pending, openCount, busy, chooseSupplier, pickArticle, createArticle, skip };
 }
 
 export type DeliveryNoteReader = ReturnType<typeof useDeliveryNoteReader>;
+
+/** Why a receipt can't be confirmed yet, if the delivery note isn't finished. */
+export function deliveryNoteProblem(reader: DeliveryNoteReader): string | null {
+  if (reader.pending?.kind === 'supplier') return 'Izberite dobavitelja prebrane dobavnice (spodaj).';
+  if (reader.openCount) return `${reader.openCount} ${reader.openCount === 1 ? 'artikel' : 'artiklov'} z dobavnice še ni poimenovanih — dodajte ali preskočite jih.`;
+  return null;
+}
 
 export function deliveryLineText(line: DeliveryNoteLine): string {
   return [
@@ -202,32 +261,30 @@ export function deliveryLineText(line: DeliveryNoteLine): string {
     .join(' · ');
 }
 
-/** The question for an unknown supplier / article of a scanned delivery note. */
+interface CardClasses {
+  inputClass: string;
+  primaryClass: string;
+  secondaryClass: string;
+}
+
+/** The scanned delivery note's open questions: its supplier, or the articles
+ *  not known yet — all listed at once, each named on its own. */
 export function DeliveryNoteCard({
   reader,
   articles,
   suppliers,
-  inputClass,
-  primaryClass,
-  secondaryClass,
+  ...classes
 }: {
   reader: DeliveryNoteReader;
   /** The issuer's active articles. */
   articles: Article[];
   suppliers: { id: string; name: string; archived: boolean }[];
-  inputClass: string;
-  primaryClass: string;
-  secondaryClass: string;
-}) {
+} & CardClasses) {
   const pending = reader.pending;
-  const [query, setQuery] = useState('');
-  const [name, setName] = useState('');
   const [supplierId, setSupplierId] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   if (!pending) return null;
 
-  const frame = 'flex flex-col gap-2 rounded-xl border-2 border-[var(--accent,#2e6e62)] bg-white p-3';
+  const frame = 'flex flex-col gap-2 rounded-xl border-2 border-[#e0a100] bg-[#fffaf0] p-3';
   if (pending.kind === 'supplier') {
     return (
       <div className={frame}>
@@ -237,7 +294,7 @@ export function DeliveryNoteCard({
             ? `Na kodi je naša številka kupca ${pending.note.customerNumber}. Izberite dobavitelja — naslednjič ga prepoznam sam.`
             : 'Izberite dobavitelja.'}
         </p>
-        <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={inputClass}>
+        <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)} className={classes.inputClass}>
           <option value="">— izberite —</option>
           {suppliers
             .filter((s) => !s.archived)
@@ -249,10 +306,10 @@ export function DeliveryNoteCard({
         </select>
         <p className="text-xs text-[var(--muted,#6f7c79)]">Novega dobavitelja najprej dodajte zgoraj (»+ Nov dobavitelj«).</p>
         <div className="flex gap-2">
-          <button type="button" disabled={!supplierId || reader.busy} onClick={() => void reader.chooseSupplier(supplierId)} className={`${primaryClass} flex-1`}>
+          <button type="button" disabled={!supplierId || reader.busy} onClick={() => void reader.chooseSupplier(supplierId)} className={`${classes.primaryClass} flex-1`}>
             Nadaljuj
           </button>
-          <button type="button" onClick={reader.skip} className={secondaryClass}>
+          <button type="button" onClick={() => reader.skip()} className={classes.secondaryClass}>
             Prekliči
           </button>
         </div>
@@ -260,69 +317,85 @@ export function DeliveryNoteCard({
     );
   }
 
-  const line = pending.queue[0];
-  const index = pending.total - pending.queue.length + 1;
-  const q = query.trim().toLowerCase();
-  const matches = q.length >= 2 ? articles.filter((a) => `${a.sku ?? ''} ${a.name}`.toLowerCase().includes(q)).slice(0, 8) : [];
+  return (
+    <div className={frame}>
+      <div className="text-sm font-semibold text-[var(--ink,#1c2624)]">
+        Artikli z dobavnice {pending.deliveryNote ?? ''}, ki jih še ne poznam ({pending.lines.length})
+      </div>
+      <p className="text-xs text-[var(--ink-soft,#45524f)]">
+        Poiščite številko na levi strani dobavnice (MatNr) in vpišite naziv artikla — ali izberite artikel, ki ga že imate. Zapomnim si ga za naslednjič.
+        Seznam ostane shranjen v osnutku, zato ga lahko dokončate tudi na računalniku.
+      </p>
+      <ul className="flex flex-col divide-y divide-[#f0dca8]">
+        {pending.lines.map((line) => (
+          <PendingLineRow key={line.key} line={line} reader={reader} articles={articles} {...classes} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function PendingLineRow({ line, reader, articles, inputClass, primaryClass, secondaryClass }: { line: PendingDeliveryLine; reader: DeliveryNoteReader; articles: Article[] } & CardClasses) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const q = text.trim().toLowerCase();
+  const matches = q.length >= 2 ? articles.filter((a) => `${a.sku ?? ''} ${a.name}`.toLowerCase().includes(q)).slice(0, 6) : [];
   const run = async (action: () => Promise<string | null>) => {
     setBusy(true);
     const e = await action();
     setBusy(false);
     setError(e);
-    if (!e) {
-      setQuery('');
-      setName('');
-    }
   };
 
   return (
-    <div className={frame}>
-      <div className="text-sm font-semibold text-[var(--ink,#1c2624)]">
-        Dobavnica {pending.note.deliveryNote ?? ''} — neznan artikel {pending.total > 1 ? `${index} od ${pending.total}` : ''}
+    <li className="flex flex-col gap-1.5 py-2">
+      <div className="flex flex-wrap items-baseline gap-x-3 text-sm">
+        <span>
+          MatNr <strong className="font-mono">{line.supplierCode}</strong>
+        </span>
+        <span className="text-xs text-[var(--ink-soft,#45524f)]">{deliveryLineText(line)}</span>
       </div>
-      <div className="rounded-lg bg-[var(--bg,#eef2f1)] px-3 py-2 text-sm">
-        Št. artikla dobavitelja <strong className="font-mono">{line.supplierCode}</strong>
-        <div className="text-xs text-[var(--ink-soft,#45524f)]">{deliveryLineText(line)}</div>
-        <div className="text-xs text-[var(--muted,#6f7c79)]">Naziv je na dobavnici ob tej številki (MatNr).</div>
-      </div>
-      <label className="flex flex-col gap-1 text-sm text-[var(--ink-soft,#45524f)]">
-        Artikel, ki ga že imate
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Naziv ali šifra …" className={inputClass} autoFocus />
-      </label>
-      {matches.map((a) => (
-        <button
-          key={a.id}
-          type="button"
-          disabled={busy}
-          onClick={() => void run(() => reader.pickArticle(a))}
-          className="rounded-lg px-2 py-1.5 text-left text-sm text-[var(--ink,#1c2624)] hover:bg-[var(--bg,#eef2f1)] active:bg-[var(--bg,#eef2f1)]"
-        >
-          {a.name}
-          {a.sku && <span className="text-xs text-[var(--muted,#6f7c79)]"> · {a.sku}</span>}
-          <span className="text-xs text-[var(--accent,#2e6e62)]"> — to je ta</span>
-        </button>
-      ))}
-      <label className="flex flex-col gap-1 text-sm text-[var(--ink-soft,#45524f)]">
-        Ali nov artikel — naziv
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="npr. Oxygenal 6 1 l" className={inputClass} />
-      </label>
-      {error && <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy || !name.trim()} onClick={() => void run(() => reader.createArticle(name.trim()))} className={`${primaryClass} flex-1`}>
-          Dodaj nov artikel
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setError(null);
-            reader.skip();
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && text.trim() && !busy) {
+              e.preventDefault();
+              void run(() => reader.createArticle(line.key, text.trim()));
+            }
           }}
-          className={secondaryClass}
-        >
+          placeholder="Naziv artikla …"
+          aria-label={`Naziv artikla ${line.supplierCode}`}
+          className={`${inputClass} min-w-[200px] flex-1`}
+        />
+        <button type="button" disabled={busy || !text.trim()} onClick={() => void run(() => reader.createArticle(line.key, text.trim()))} className={primaryClass}>
+          Dodaj kot nov artikel
+        </button>
+        <button type="button" disabled={busy} onClick={() => reader.skip(line.key)} className={secondaryClass}>
           Preskoči
         </button>
       </div>
-    </div>
+      {matches.length > 0 && (
+        <div className="flex flex-col">
+          <span className="text-xs text-[var(--muted,#6f7c79)]">Ali je to artikel, ki ga že imate?</span>
+          {matches.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              disabled={busy}
+              onClick={() => void run(() => reader.pickArticle(line.key, a))}
+              className="rounded px-2 py-1 text-left text-sm text-[var(--ink,#1c2624)] hover:bg-white active:bg-white"
+            >
+              {a.name}
+              {a.sku && <span className="text-xs text-[var(--muted,#6f7c79)]"> · {a.sku}</span>}
+              <span className="text-xs text-[var(--accent,#2e6e62)]"> — to je ta</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>}
+    </li>
   );
 }

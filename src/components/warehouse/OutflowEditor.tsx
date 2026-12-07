@@ -163,6 +163,7 @@ export function OutflowEditor({
         supplierDocNumber: null,
         supplierDocDate: null,
         deliveryNoteNumber: null,
+        deliveryNoteScan: null,
         note: null,
         reason: null,
         roomId: null,

@@ -175,3 +175,19 @@ export function joinDeliveryNote(parts: DeliveryNotePart[]): DeliveryNote | null
     lines: ordered.flatMap((p) => p.lines),
   };
 }
+
+/** A delivered line the app couldn't match to an article yet. */
+export interface PendingDeliveryLine extends DeliveryNoteLine {
+  key: string;
+}
+
+/** What a receipt draft keeps about scanned delivery notes (migration 082):
+ *  the notes already read and the open question, so the phone and the
+ *  computer can take turns. */
+export interface DeliveryNoteScanState {
+  done: string[];
+  pending:
+    | { kind: 'supplier'; note: DeliveryNote }
+    | { kind: 'article'; supplierId: string; deliveryNote: string | null; lines: PendingDeliveryLine[] }
+    | null;
+}

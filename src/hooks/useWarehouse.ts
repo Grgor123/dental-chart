@@ -1,3 +1,4 @@
+import type { DeliveryNoteScanState } from '../lib/deliveryNoteCode';
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { usePracticeContext } from '../contexts/PracticeContext';
@@ -761,6 +762,8 @@ export interface StockDocument {
   supplierDocNumber: string | null;
   supplierDocDate: string | null;
   deliveryNoteNumber: string | null;
+  /** Scanned delivery notes' open questions (082). */
+  deliveryNoteScan: DeliveryNoteScanState | null;
   note: string | null;
   /** Odpis: why (migration 071). */
   reason: WriteoffReason | null;
@@ -808,7 +811,7 @@ export interface DocumentLine {
 }
 
 const DOCUMENT_COLUMNS =
-  'id, issuer_id, warehouse_id, kind, status, number, doc_date, supplier_id, supplier_doc_number, supplier_doc_date, delivery_note_number, doc_discount_percent, extra_costs, extra_costs_vat_rate, vat_adjustment, invoice_total, note, reason, room_id, total_net, total_vat, total_cost, total_extra, total_extra_vat, created_at, created_by_name, posted_at, posted_by_name, cancelled_at, cancelled_by_name, suppliers(name)';
+  'id, issuer_id, warehouse_id, kind, status, number, doc_date, supplier_id, supplier_doc_number, supplier_doc_date, delivery_note_number, delivery_note_scan, doc_discount_percent, extra_costs, extra_costs_vat_rate, vat_adjustment, invoice_total, note, reason, room_id, total_net, total_vat, total_cost, total_extra, total_extra_vat, created_at, created_by_name, posted_at, posted_by_name, cancelled_at, cancelled_by_name, suppliers(name)';
 
 function toDocument(r: Row): StockDocument {
   return {
@@ -824,6 +827,7 @@ function toDocument(r: Row): StockDocument {
     supplierDocNumber: (r.supplier_doc_number as string | null) ?? null,
     supplierDocDate: (r.supplier_doc_date as string | null) ?? null,
     deliveryNoteNumber: (r.delivery_note_number as string | null) ?? null,
+    deliveryNoteScan: (r.delivery_note_scan as DeliveryNoteScanState | null) ?? null,
     note: (r.note as string | null) ?? null,
     reason: (r.reason as WriteoffReason | null) ?? null,
     roomId: (r.room_id as string | null) ?? null,
@@ -952,6 +956,8 @@ export interface DraftHeader {
   supplierDocNumber: string;
   supplierDocDate: string;
   deliveryNoteNumber: string;
+  /** Left out = unchanged (082). */
+  deliveryNoteScan?: DeliveryNoteScanState | null;
   note: string;
   discountPercent: number;
   extraCosts: number;
@@ -974,6 +980,7 @@ export async function saveStockDraft(id: string, header: DraftHeader, lines: Doc
       supplier_doc_number: header.supplierDocNumber.trim() || null,
       supplier_doc_date: header.supplierDocDate || null,
       delivery_note_number: header.deliveryNoteNumber.trim() || null,
+      ...(header.deliveryNoteScan !== undefined ? { delivery_note_scan: header.deliveryNoteScan } : {}),
       note: header.note.trim() || null,
       doc_discount_percent: header.discountPercent,
       extra_costs: header.extraCosts,

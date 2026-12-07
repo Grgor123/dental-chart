@@ -36,7 +36,7 @@ import { CameraScanner } from '../materials/CameraScanner';
 import { usePracticeContext } from '../../contexts/PracticeContext';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { DeliveryNoteCard, useDeliveryNoteReader } from './DeliveryNoteReader';
+import { DeliveryNoteCard, deliveryNoteProblem, useDeliveryNoteReader } from './DeliveryNoteReader';
 import type { DeliveryNoteLine } from '../../lib/deliveryNoteCode';
 import { FIELD_INPUT, Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
 
@@ -110,6 +110,7 @@ function blankReceipt(issuerId: string, warehouseId: string): StockDocument {
     supplierDocNumber: null,
     supplierDocDate: null,
     deliveryNoteNumber: null,
+    deliveryNoteScan: null,
     note: null,
     reason: null,
     roomId: null,
@@ -179,6 +180,8 @@ export function ReceiptEditor({
 
   function applyLoaded(document: StockDocument, loaded: DocumentLine[]) {
     setDoc(document);
+    // Open questions of a delivery note scanned on the phone (082).
+    deliveryNote.restore(document.status === 'draft' ? document.deliveryNoteScan : null);
     setHeader({
       warehouseId: document.warehouseId,
       docDate: document.docDate,
@@ -186,6 +189,7 @@ export function ReceiptEditor({
       supplierDocNumber: document.supplierDocNumber ?? '',
       supplierDocDate: document.supplierDocDate ?? '',
       deliveryNoteNumber: document.deliveryNoteNumber ?? '',
+      deliveryNoteScan: document.deliveryNoteScan,
       note: document.note ?? '',
       discountPercent: document.discountPercent,
       extraCosts: document.extraCosts,
@@ -342,6 +346,9 @@ export function ReceiptEditor({
     deliveryNoteNumber: header?.deliveryNoteNumber ?? '',
     setDeliveryNoteNumber: (value) => patchHeader({ deliveryNoteNumber: value }),
     addLine: (article, line) => addArticle(article, null, line),
+    hasLine: (article, line) =>
+      linesRef.current.some((l) => l.articleId === article.id && l.lot === line.lot && l.expiryDate === line.expiry && l.serial === line.serial),
+    onStateChange: (state) => patchHeader({ deliveryNoteScan: state }),
     notify: (text, tone) => setMessage({ text, error: tone === 'error' }),
   });
 
@@ -375,6 +382,8 @@ export function ReceiptEditor({
   function validate(forPosting: boolean): string | null {
     if (!header) return 'Dokument ni naložen.';
     if (forPosting && !header.supplierId) return 'Izberite dobavitelja.';
+    const fromNote = forPosting ? deliveryNoteProblem(deliveryNote) : null;
+    if (fromNote) return fromNote;
     if (forPosting && lines.length === 0) return 'Dodajte vsaj en artikel.';
     for (const l of lines) {
       const a = articleById.get(l.articleId);
@@ -895,7 +904,7 @@ export function ReceiptEditor({
       {editable && (
         <ArticleEntry
           articles={issuerArticles}
-          disabled={busy || !!newArticle || !!deliveryNote.pending}
+          disabled={busy || !!newArticle || deliveryNote.pending?.kind === 'supplier'}
           onCode={handleCode}
           onPick={(a) => void addArticle(a, null)}
           onCreate={(name) => setNewArticle({ scan: null, ean: null, name })}

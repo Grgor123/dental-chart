@@ -8906,3 +8906,10 @@ create policy supplier_article_codes_update on public.supplier_article_codes for
 create policy supplier_article_codes_delete on public.supplier_article_codes for delete
   using (practice_id = public.current_practice_id());
 
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/082_delivery_note_scan_state.sql.
+-- ---------------------------------------------------------------------------
+alter table public.stock_documents
+  add column if not exists delivery_note_scan jsonb
+    check (delivery_note_scan is null or octet_length(delivery_note_scan::text) <= 65536);
