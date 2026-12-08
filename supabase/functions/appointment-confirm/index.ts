@@ -54,7 +54,10 @@ async function appointmentForToken(token: string): Promise<AppointmentRow | null
 
 /** 'confirmed' / 'declined' once answered, 'past' once the visit is over
  *  (completed / no-show), else 'pending'. */
-function answerOf(status: string): 'confirmed' | 'declined' | 'past' | 'pending' {
+function answerOf(status: string, startsAt: string): 'confirmed' | 'declined' | 'past' | 'pending' {
+  // A visit that has begun can't be confirmed or cancelled from an old link —
+  // also while staff haven't marked it Opravljen yet (code review 2026-12-08).
+  if (status !== 'cancelled' && Date.parse(startsAt) <= Date.now()) return 'past';
   if (status === 'confirmed') return 'confirmed';
   if (status === 'cancelled') return 'declined';
   if (status === 'completed' || status === 'no_show') return 'past';
@@ -70,7 +73,7 @@ Deno.serve(async (req) => {
 
   const appointment = await appointmentForToken(token);
   if (!appointment) return json({ error: 'invalid_token' }, 404);
-  const current = answerOf(appointment.status);
+  const current = answerOf(appointment.status, appointment.starts_at);
 
   if (req.method === 'POST') {
     if (current !== 'pending') return json({ status: current });
@@ -79,16 +82,29 @@ Deno.serve(async (req) => {
 
     // 'declined' maps to this app's own 'cancelled' appointment status.
     const status: 'confirmed' | 'declined' = action === 'confirm' ? 'confirmed' : 'declined';
-    await supabase
+    // Only while still unanswered and not begun (a parallel click, or the
+    // visit starting meanwhile, changes nothing). A failed write is reported,
+    // never answered as done (code review 2026-12-08).
+    const { data: changed, error: updateError } = await supabase
       .from('appointments')
       .update({ status: status === 'confirmed' ? 'confirmed' : 'cancelled' })
-      .eq('id', appointment.id);
+      .eq('id', appointment.id)
+      .gt('starts_at', new Date().toISOString())
+      .not('status', 'in', '(confirmed,cancelled,completed,no_show)')
+      .select('id');
+    if (updateError) return json({ error: 'save_failed' }, 500);
+    if (!changed?.length) {
+      // Answered (or begun) meanwhile: report how it stands now.
+      const now = await appointmentForToken(token);
+      return json({ status: now ? answerOf(now.status, now.starts_at) : 'past' });
+    }
     // The SMS reminder's own record (shown in the patient's Sporočila tab).
-    await supabase
+    const { error: reminderError } = await supabase
       .from('appointment_reminders')
       .update({ status, replied_at: new Date().toISOString() })
       .eq('appointment_id', appointment.id)
       .eq('status', 'pending');
+    if (reminderError) console.error('appointment_reminders update failed:', reminderError.message);
 
     return json({ status });
   }

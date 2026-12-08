@@ -57,6 +57,7 @@ interface QuestionnaireRow {
     phone: string | null;
     email: string | null;
     marketing_consent: boolean;
+    email_opt_out: boolean;
   } | null;
   practices: { name: string } | null;
 }
@@ -109,7 +110,7 @@ Deno.serve(async (req) => {
 
   const { data } = await supabase
     .from('health_questionnaires')
-    .select('id, patient_id, expires_at, submitted_at, patients(first_name, last_name, dob, sex, address, postal_code, city, phone, email, marketing_consent), practices(name)')
+    .select('id, patient_id, expires_at, submitted_at, patients(first_name, last_name, dob, sex, address, postal_code, city, phone, email, marketing_consent, email_opt_out), practices(name)')
     .eq('token', token)
     .maybeSingle();
   const row = data as unknown as QuestionnaireRow | null;
@@ -135,13 +136,16 @@ Deno.serve(async (req) => {
     // A patient who already consented never sees the box (see GET below), so
     // their consent is kept as-is — submitting can only ever GRANT it.
     // Withdrawal happens via the unsubscribe link or staff, not here.
+    // A patient unsubscribed from email isn't offered marketing by email (the
+    // box is hidden, as for one who already consented — code review 2026-12-08).
     const alreadyConsented = row.patients.marketing_consent;
-    const marketingConsent = alreadyConsented || body.marketingConsent === true;
+    const boxShown = !alreadyConsented && !row.patients.email_opt_out;
+    const marketingConsent = alreadyConsented || (boxShown && body.marketingConsent === true);
     const marketingText = FORM_TEXT.marketingText[language];
 
     // `.is('submitted_at', null)` makes a double submit (two tabs, a
     // double-click) a no-op instead of overwriting the first answers.
-    const { error } = await supabase
+    const { data: saved, error } = await supabase
       .from('health_questionnaires')
       .update({
         submitted_at: new Date().toISOString(),
@@ -151,18 +155,23 @@ Deno.serve(async (req) => {
         signature_name: signatureName,
         submitted_contact: contact,
         // null = the box wasn't shown (already consented earlier).
-        marketing_consent: alreadyConsented ? null : marketingConsent,
-        marketing_consent_text: alreadyConsented ? null : marketingText,
+        marketing_consent: boxShown ? marketingConsent : null,
+        marketing_consent_text: boxShown ? marketingText : null,
       })
       .eq('id', row.id)
-      .is('submitted_at', null);
+      .is('submitted_at', null)
+      .select('id');
     if (error) return json({ error: 'save_failed' }, 500);
+    // Another submit (second tab, double click) got there first: its answers
+    // stand, and nothing from this one — consent included — is applied
+    // (code review 2026-12-08).
+    if (!saved?.length) return json({ status: 'submitted', practiceName });
 
     // A new consent goes straight onto the patient (unlike contact
     // corrections, there's nothing for staff to check — it's the patient's
     // own choice).
     if (marketingConsent && !alreadyConsented) {
-      await supabase
+      const { error: consentError } = await supabase
         .from('patients')
         .update({
           marketing_consent: true,
@@ -170,7 +179,9 @@ Deno.serve(async (req) => {
           marketing_consent_source: 'questionnaire',
           marketing_consent_text: marketingText,
         })
-        .eq('id', row.patient_id);
+        .eq('id', row.patient_id)
+        .eq('email_opt_out', false);
+      if (consentError) console.error('marketing consent update failed:', consentError.message);
     }
     return json({ status: 'submitted', practiceName });
   }
@@ -180,7 +191,7 @@ Deno.serve(async (req) => {
     practiceName,
     contact: contactFromPatient(row.patients),
     // The page hides the marketing section entirely when this is true.
-    alreadyConsented: row.patients.marketing_consent,
+    alreadyConsented: row.patients.marketing_consent || row.patients.email_opt_out,
     form: {
       questions: visibleQuestions(sex),
       conditions: CONDITIONS,

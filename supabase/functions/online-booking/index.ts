@@ -445,6 +445,9 @@ async function handleBook(input: Record<string, unknown>, settings: Settings, ip
 
   // The patient: the matched one, or a new record without a birth date.
   let patientId = p.patient?.id ?? null;
+  // A record made for this booking is removed again if the time turns out
+  // to be taken (code review 2026-12-08).
+  let newPatientId: string | null = null;
   if (!patientId) {
     const { data, error } = await supabase
       .from('patients')
@@ -462,6 +465,7 @@ async function handleBook(input: Record<string, unknown>, settings: Settings, ip
       .single();
     if (error || !data) return json({ error: 'Naročila ni bilo mogoče shraniti. Pokličite ordinacijo.' }, 500);
     patientId = data.id as string;
+    newPatientId = patientId;
   } else if (!p.patient?.assigned_therapist_id) {
     // Same as the calendar: a patient without a therapist gets this one.
     await supabase.from('patients').update({ assigned_therapist_id: therapist.id, assigned_dentist: therapist.name }).eq('id', patientId);
@@ -469,40 +473,29 @@ async function handleBook(input: Record<string, unknown>, settings: Settings, ip
 
   const notes = [`Spletno naročilo — telefon ${c.phone}, e-pošta ${c.email}.`, note ? `Opomba pacienta: ${note}` : ''].filter(Boolean).join('\n');
   const endMs = startMs + p.visitType.duration_minutes * 60000;
-  const { data: appt, error: apptError } = await supabase
-    .from('appointments')
-    .insert({
-      patient_id: patientId,
-      therapist_id: therapist.id,
-      starts_at: new Date(startMs).toISOString(),
-      ends_at: new Date(endMs).toISOString(),
-      status: 'scheduled',
-      service: p.visitType.name,
-      notes,
-      source: 'online',
-      online_visit_type_id: p.visitType.id,
-    })
-    .select('id, created_at')
-    .single();
-  if (apptError || !appt) {
-    const outside = apptError?.code === 'P0001';
-    return json({ error: outside ? 'Ta termin ni več na voljo. Izberite drugega.' : 'Naročila ni bilo mogoče shraniti. Pokličite ordinacijo.', taken: outside }, outside ? 409 : 500);
+  // Check and insert in one transaction under a lock on the therapist
+  // (migration 086): of two patients booking the same time at the same
+  // moment only one gets the appointment — and the confirmation email. It
+  // used to insert both and delete the later one after its email had already
+  // been queued (code review 2026-12-08).
+  const { data: apptId, error: apptError } = await supabase.rpc('book_online_appointment', {
+    p_patient_id: patientId,
+    p_therapist_id: therapist.id,
+    p_starts_at: new Date(startMs).toISOString(),
+    p_ends_at: new Date(endMs).toISOString(),
+    p_service: p.visitType.name,
+    p_notes: notes,
+    p_visit_type_id: p.visitType.id,
+  });
+  if (apptError || !apptId) {
+    if (newPatientId) await supabase.from('patients').delete().eq('id', newPatientId);
+    const taken = !apptError || apptError.code === 'P0001'; // null = the time is taken; P0001 = outside clinic hours
+    return json(
+      { error: taken ? 'Ta termin je medtem že zaseden. Izberite drugega.' : 'Naročila ni bilo mogoče shraniti. Pokličite ordinacijo.', taken },
+      taken ? 409 : 500,
+    );
   }
-
-  // Two patients booking the same time within the same second: the later
-  // insert gives way.
-  const { data: clash } = await supabase
-    .from('appointments')
-    .select('id, created_at')
-    .eq('therapist_id', therapist.id)
-    .neq('id', appt.id)
-    .not('status', 'in', '(cancelled,no_show)')
-    .lt('starts_at', new Date(endMs).toISOString())
-    .gt('ends_at', new Date(startMs).toISOString());
-  if ((clash ?? []).some((a) => (a.created_at as string) <= (appt.created_at as string))) {
-    await supabase.from('appointments').delete().eq('id', appt.id);
-    return json({ error: 'Ta termin je medtem že zaseden. Izberite drugega.', taken: true }, 409);
-  }
+  const appt = { id: apptId as string };
 
   await supabase.from('online_booking_consents').insert({
     practice_id: settings.practice_id,

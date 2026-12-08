@@ -83,6 +83,19 @@ Deno.serve(async (req) => {
     if (!scopes.includes('unsubscribe')) return json({ error: 'forbidden', message: 'This key may not unsubscribe.' }, 403);
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!EMAIL_RE.test(email)) return json({ error: 'invalid_email', message: 'Provide "email".' }, 400);
+    // Exact, case-insensitive match only. A LIKE filter treated "*" (PostgREST's
+    // wildcard) as "anything", so "*@gmail.com" withdrew every gmail.com
+    // patient's consent (code review 2026-12-08). The practice's consented
+    // patients are compared here instead.
+    const { data: consented, error: findError } = await service
+      .from('patients')
+      .select('id, email')
+      .eq('practice_id', apiKey.practice_id)
+      .eq('marketing_consent', true)
+      .not('email', 'is', null);
+    if (findError) return json({ error: 'server_error', message: findError.message }, 500);
+    const ids = (consented ?? []).filter((p) => String(p.email).trim().toLowerCase() === email).map((p) => p.id as string);
+    if (ids.length === 0) return json({ ok: true, updated: 0 });
     const { data: updated, error } = await service
       .from('patients')
       .update({
@@ -91,8 +104,7 @@ Deno.serve(async (req) => {
         marketing_consent_source: 'api',
         marketing_consent_text: null,
       })
-      .eq('practice_id', apiKey.practice_id)
-      .ilike('email', email.replace(/[\\%_]/g, (c) => `\\${c}`))
+      .in('id', ids)
       .eq('marketing_consent', true)
       .select('id');
     if (error) return json({ error: 'server_error', message: error.message }, 500);

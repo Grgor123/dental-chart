@@ -144,16 +144,23 @@ Deno.serve(async (req) => {
       const { data: other } = await service.from('practice_members').select('practice_id').eq('user_id', existing.id).limit(1).maybeSingle();
       if (other?.practice_id === practiceId) return json({ error: 'Ta oseba je že uporabnik vaše ordinacije.' }, 409);
       if (other) return json({ error: 'Ta e-poštni naslov že uporablja druga ordinacija.' }, 409);
-      // Removed earlier (or never joined): re-join, unblock, send a set-password link.
+      // Removed earlier (or never joined): re-join, unblock, send a set-password
+      // link. The link first — if it can't be made, nothing has changed yet;
+      // a failed email leaves them joined with a clear message, like a new
+      // invitation (code review 2026-12-08).
+      const { data: link, error: linkError } = await service.auth.admin.generateLink({ type: 'recovery', email, options: { redirectTo } });
+      if (linkError || !link) return json({ error: linkError?.message ?? 'Povezave ni bilo mogoče ustvariti.' }, 500);
       const { error: joinError } = await service.from('practice_members').insert({ practice_id: practiceId, user_id: existing.id, role });
       if (joinError) return json({ error: joinError.message }, 500);
       await service.auth.admin.updateUserById(existing.id, { ban_duration: 'none' });
       if (fullName) {
         await service.from('user_profiles').upsert({ user_id: existing.id, practice_id: practiceId, full_name: fullName }, { onConflict: 'user_id' });
       }
-      const { data: link, error: linkError } = await service.auth.admin.generateLink({ type: 'recovery', email, options: { redirectTo } });
-      if (linkError || !link) return json({ error: linkError?.message ?? 'Povezave ni bilo mogoče ustvariti.' }, 500);
-      await sendAccountEmail(service, practiceId, email, 'invite', link.properties.action_link, inviterName);
+      try {
+        await sendAccountEmail(service, practiceId, email, 'invite', link.properties.action_link, inviterName);
+      } catch (sendError) {
+        return json({ error: `Uporabnik je dodan, e-pošte pa ni bilo mogoče poslati: ${sendError instanceof Error ? sendError.message : sendError}. Poskusite »Pošlji znova«.` }, 502);
+      }
       return list();
     }
 

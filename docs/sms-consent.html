@@ -34,6 +34,7 @@
         const data = await res.json();
         if (!res.ok) return render('<h1>Povezava ni veljavna.</h1>');
         if (data.status === 'granted') return render('<h1>Soglasje je že potrjeno.</h1>');
+        if (data.status === 'outdated') return render('<h1>Ta povezava ne velja več.</h1><p>Če želite prejemati SMS opomnike o terminih, se obrnite na ordinacijo.</p>');
         render(`
           <h1>Soglasje za SMS opomnike</h1>
           <p>${data.consentText}</p>
@@ -52,6 +53,8 @@
       try {
         const res = await fetch(`${FUNCTION_URL}?token=${encodeURIComponent(token)}`, { method: 'POST' });
         if (!res.ok) throw new Error('failed');
+        const data = await res.json().catch(() => ({}));
+        if (data.status === 'outdated') return render('<h1>Ta povezava ne velja več.</h1><p>Če želite prejemati SMS opomnike o terminih, se obrnite na ordinacijo.</p>');
         render('<h1>Hvala! Odslej boste prejemali SMS opomnike Zobozdravstva Goslar o vaših terminih.</h1>');
       } catch (e) {
         render('<h1>Prišlo je do napake. Poskusite znova.</h1>');

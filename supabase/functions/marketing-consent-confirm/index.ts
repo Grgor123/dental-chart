@@ -41,17 +41,20 @@ Deno.serve(async (req) => {
   const practices = request.practices as unknown as { name: string } | { name: string }[] | null;
   const practiceName = (Array.isArray(practices) ? practices[0]?.name : practices?.name) ?? '';
   const expired = !request.confirmed_at && new Date(request.expires_at as string) < new Date();
+  // A patient who unsubscribed from email (or whose address bounced) after
+  // the request was sent isn't given marketing consent by the old link — the
+  // CRM would otherwise re-subscribe them (code review 2026-12-08).
+  const { data: patient } = await supabase.from('patients').select('email_opt_out').eq('id', request.patient_id).maybeSingle();
+  const optedOut = !request.confirmed_at && !!patient?.email_opt_out;
 
   if (req.method === 'POST') {
     if (expired) return json({ status: 'expired', practiceName });
+    if (optedOut) return json({ status: 'unsubscribed', practiceName });
     if (!request.confirmed_at) {
       const now = new Date().toISOString();
-      const { error: updateError } = await supabase
-        .from('marketing_consent_requests')
-        .update({ confirmed_at: now })
-        .eq('id', request.id)
-        .is('confirmed_at', null);
-      if (updateError) return json({ error: 'save_failed' }, 500);
+      // The patient first, the request after: if saving the consent fails,
+      // the request stays open and the next click tries again (it used to be
+      // stamped first and then answered "confirmed" forever — review 2026-12-08).
       const { error: patientError } = await supabase
         .from('patients')
         .update({
@@ -61,14 +64,21 @@ Deno.serve(async (req) => {
           marketing_consent_text: request.consent_text,
         })
         .eq('id', request.patient_id)
-        .eq('marketing_consent', false);
+        .eq('marketing_consent', false)
+        .eq('email_opt_out', false);
       if (patientError) return json({ error: 'save_failed' }, 500);
+      const { error: updateError } = await supabase
+        .from('marketing_consent_requests')
+        .update({ confirmed_at: now })
+        .eq('id', request.id)
+        .is('confirmed_at', null);
+      if (updateError) return json({ error: 'save_failed' }, 500);
     }
     return json({ status: 'confirmed', practiceName });
   }
 
   return json({
-    status: request.confirmed_at ? 'confirmed' : expired ? 'expired' : 'pending',
+    status: request.confirmed_at ? 'confirmed' : expired ? 'expired' : optedOut ? 'unsubscribed' : 'pending',
     practiceName,
     consentText: request.consent_text,
   });

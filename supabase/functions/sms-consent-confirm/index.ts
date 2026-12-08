@@ -47,17 +47,35 @@ Deno.serve(async (req) => {
     .maybeSingle();
   if (!consent) return json({ error: 'invalid_token' }, 404);
 
+  // An old link no longer counts: only the patient's LATEST request (a new
+  // one goes out when the phone changes), and only while the patient is
+  // still waiting — not after staff set "declined" (code review 2026-12-08).
+  let outdated = false;
+  if (!consent.granted_at) {
+    const [{ data: latest }, { data: patient }] = await Promise.all([
+      supabase.from('patient_sms_consents').select('id').eq('patient_id', consent.patient_id).order('requested_at', { ascending: false }).limit(1).maybeSingle(),
+      supabase.from('patients').select('sms_consent_status').eq('id', consent.patient_id).maybeSingle(),
+    ]);
+    outdated = latest?.id !== consent.id || patient?.sms_consent_status !== 'pending';
+  }
+
   if (req.method === 'POST') {
+    if (outdated) return json({ status: 'outdated' });
     if (!consent.granted_at) {
       const now = new Date().toISOString();
-      await supabase.from('patient_sms_consents').update({ granted_at: now }).eq('id', consent.id);
-      await supabase
+      // The patient first: a failed save is reported, and the link still works
+      // on the next click (code review 2026-12-08).
+      const { error: patientError } = await supabase
         .from('patients')
         .update({ sms_consent_status: 'granted', sms_consent_responded_at: now })
-        .eq('id', consent.patient_id);
+        .eq('id', consent.patient_id)
+        .eq('sms_consent_status', 'pending');
+      if (patientError) return json({ error: 'save_failed' }, 500);
+      const { error: consentError } = await supabase.from('patient_sms_consents').update({ granted_at: now }).eq('id', consent.id);
+      if (consentError) return json({ error: 'save_failed' }, 500);
     }
     return json({ status: 'granted' });
   }
 
-  return json({ status: consent.granted_at ? 'granted' : 'pending', consentText: consent.consent_text });
+  return json({ status: consent.granted_at ? 'granted' : outdated ? 'outdated' : 'pending', consentText: consent.consent_text });
 });

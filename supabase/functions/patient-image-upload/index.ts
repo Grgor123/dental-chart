@@ -135,6 +135,15 @@ Deno.serve(async (req) => {
     const stage = link.kind === 'photo' && (input.stage === 'before' || input.stage === 'after') ? input.stage : null;
     const width = Number(input.width);
     const height = Number(input.height);
+    // A place under the link's limit, taken in one statement (migration 086)
+    // — parallel uploads used to overwrite each other's count and could pass
+    // the limit (code review 2026-12-08). Given back if the image isn't recorded.
+    const { data: counted } = await supabase.rpc('image_link_count', { p_link_id: link.id, p_delta: 1, p_max: MAX_PER_LINK });
+    if (!counted) {
+      await supabase.storage.from(BUCKET).remove([path, thumbPath]);
+      return json({ error: 'limit' }, 429);
+    }
+    const giveBack = () => supabase.rpc('image_link_count', { p_link_id: link.id, p_delta: -1, p_max: MAX_PER_LINK });
     const { error: insertError } = await supabase.from('patient_images').insert({
       id: imageId,
       practice_id: link.practice_id,
@@ -155,11 +164,11 @@ Deno.serve(async (req) => {
       uploaded_by_name: link.created_by_name,
     });
     if (insertError) {
+      await giveBack();
       // Already recorded (a retried request) is fine.
       if (insertError.code === '23505') return json({ ok: true });
       return json({ error: 'save_failed' }, 500);
     }
-    await supabase.from('image_upload_links').update({ uploaded_count: link.uploaded_count + 1 }).eq('id', link.id);
     return json({ ok: true });
   }
 

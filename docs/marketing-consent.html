@@ -41,6 +41,7 @@
         if (!res.ok) return render('<h1>Povezava ni veljavna.</h1>');
         if (data.status === 'confirmed') return done(data.practiceName);
         if (data.status === 'expired') return render('<h1>Povezava je potekla.</h1><p>Za novo povezavo se obrnite na ordinacijo.</p>');
+        if (data.status === 'unsubscribed') return render('<h1>Od e-poštnih obvestil ste odjavljeni.</h1><p>Soglasja zato ni mogoče potrditi. Če želite obvestila znova prejemati, se obrnite na ordinacijo.</p>');
         render(`
           <h1>Soglasje za obveščanje</h1>
           <p>${esc(data.practiceName)}</p>
@@ -63,6 +64,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error('failed');
         if (data.status === 'expired') return render('<h1>Povezava je potekla.</h1><p>Za novo povezavo se obrnite na ordinacijo.</p>');
+        if (data.status === 'unsubscribed') return render('<h1>Od e-poštnih obvestil ste odjavljeni.</h1><p>Soglasja zato ni mogoče potrditi. Če želite obvestila znova prejemati, se obrnite na ordinacijo.</p>');
         done(practice);
       } catch (e) {
         render('<h1>Prišlo je do napake. Poskusite znova.</h1>');

@@ -48,10 +48,12 @@ Deno.serve(async (req) => {
 
   if (req.method === 'POST') {
     if (!patient.email_opt_out) {
-      await supabase
+      // A failed save is reported, never answered as unsubscribed (code review 2026-12-08).
+      const { error } = await supabase
         .from('patients')
         .update({ email_opt_out: true, email_opt_out_at: new Date().toISOString() })
         .eq('id', patient.id);
+      if (error) return json({ error: 'save_failed' }, 500);
     }
     return json({ status: 'opted_out', practiceName: practice?.name ?? '' });
   }
