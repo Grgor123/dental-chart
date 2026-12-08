@@ -6393,7 +6393,7 @@ begin
   return v_number;
 end;
 $$;
-revoke all on function public._post_stock_document(uuid, boolean) from public;
+revoke all on function public._post_stock_document(uuid, boolean) from public, anon, authenticated;
 
 create or replace function public.post_stock_document(p_document_id uuid)
 returns text
@@ -6888,7 +6888,7 @@ begin
   return v_number;
 end;
 $$;
-revoke all on function public._post_stock_document(uuid, boolean) from public;
+revoke all on function public._post_stock_document(uuid, boolean) from public, anon, authenticated;
 
 -- ============================================================================
 -- Baked in from supabase/migrations/070_warehouse_sales.sql.
@@ -6977,7 +6977,7 @@ begin
   return v_value;
 end;
 $$;
-revoke all on function public._stock_apply(uuid, uuid, numeric, numeric, text, uuid, uuid, uuid, uuid, date, uuid) from public;
+revoke all on function public._stock_apply(uuid, uuid, numeric, numeric, text, uuid, uuid, uuid, uuid, date, uuid) from public, anon, authenticated;
 
 -- ---------------------------------------------------------------- Invoice lines
 -- As in 033, plus: an article must belong to the practice and be kept by
@@ -7579,7 +7579,7 @@ begin
   return v_number;
 end;
 $$;
-revoke all on function public._post_stock_outflow(uuid) from public;
+revoke all on function public._post_stock_outflow(uuid) from public, anon, authenticated;
 
 create or replace function public.post_stock_document(p_document_id uuid)
 returns text
@@ -8069,7 +8069,7 @@ begin
   return v_number;
 end;
 $$;
-revoke all on function public._post_stock_count(uuid) from public;
+revoke all on function public._post_stock_count(uuid) from public, anon, authenticated;
 
 create or replace function public.post_stock_document(p_document_id uuid)
 returns text
@@ -8828,6 +8828,7 @@ create table public.patient_messages (
 create index patient_messages_patient_idx on public.patient_messages(patient_id, created_at desc);
 create index patient_messages_practice_idx on public.patient_messages(practice_id, created_at desc);
 create index patient_messages_provider_idx on public.patient_messages(provider_message_id) where provider_message_id is not null;
+create unique index patient_messages_incoming_provider_unique on public.patient_messages(provider_message_id) where direction = 'in' and provider_message_id is not null;
 
 alter table public.patient_messages enable row level security;
 create policy patient_messages_select on public.patient_messages for select
@@ -8916,3 +8917,21 @@ create policy supplier_article_codes_delete on public.supplier_article_codes for
 alter table public.stock_documents
   add column if not exists delivery_note_scan jsonb
     check (delivery_note_scan is null or octet_length(delivery_note_scan::text) <= 65536);
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/084_review_fixes.sql (the revokes and the
+-- unique patient_messages index are applied where those objects are created).
+-- ---------------------------------------------------------------------------
+create or replace function public.imaging_count_upload(p_device_id uuid, p_session_id uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  update imaging_devices
+     set upload_count = upload_count + 1, last_upload_at = now(), last_seen_at = now()
+   where id = p_device_id;
+  if p_session_id is not null then
+    update image_capture_sessions set received_count = received_count + 1 where id = p_session_id;
+  end if;
+end;
+$$;
+revoke all on function public.imaging_count_upload(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.imaging_count_upload(uuid, uuid) to service_role;

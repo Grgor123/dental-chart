@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`083_quantity_article_lot.sql` — all confirmed run (016–019 are the
+`084_review_fixes.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -633,9 +633,10 @@ and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 software helper, see "X-ray software helper"; 078–079 hand-written messages
 and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
-delivery note code, see "Skladišče — delivery note code"). `supabase/schema.sql`
+delivery note code, see "Skladišče — delivery note code"; 084 the code-review
+fixes, see "Code review 2026-12-08"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(083 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(084 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5738,6 +5739,42 @@ via an external tool, since the treatment is clinical data.
 **Deploy**: `send-aftercare-email`, `email-template-preview` (default JWT
 verification ON).
 
+### Code review 2026-12-08
+
+**Status: fixed, migration 084 run, isolation 162/162 (section 4ai added).**
+Claude Code's built-in Code Review (`/code-review`) over the last two weeks'
+commits found 8 issues; all fixed:
+
+- **Security**: `_stock_apply`, `_post_stock_document`, `_post_stock_outflow`,
+  `_post_stock_count` (SECURITY DEFINER, no practice check) were revoked only
+  `from public` — Supabase grants EXECUTE to anon / authenticated directly, so
+  anyone could call them. 084 revokes `from public, anon, authenticated`.
+  **Rule: every internal security-definer function gets
+  `revoke all … from public, anon, authenticated`** (as `_article_code_owner`
+  already did).
+- `encodeHeaderValue()` (`_shared/email/send.ts`) strips CR/LF and control
+  characters — an inbound email's subject could inject headers into the
+  forwarded copy.
+- `stripQuoted()` (`ses-inbound-email`): "… wrote: / napisal(a):" needs the
+  colon and a date line or address — "…, kot je napisal" no longer cuts a reply.
+- `sms-inbound`: an unreadable `receivedAt` falls back to now (it threw, and
+  the phone retried forever).
+- Unique index `patient_messages_incoming_provider_unique` (direction 'in');
+  both inbound functions treat 23505 as already stored.
+- `PatientMessage.html` (by source) decides text vs. HTML viewer in Sporočila
+  (computer and phone) — not the text's first character.
+- Phone: moving an unassigned appointment checks clinic hours and the other
+  unassigned appointments (`isSlotStillFree(…, onlyUnassigned)`).
+- `imaging_count_upload()` (service role only) counts device uploads / session
+  images in one statement.
+
+**Deploy** (after 084): `ses-inbound-email`, `sms-inbound`, `imaging-device`
+(all `--no-verify-jwt`).
+
+**Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
+`node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
+locks rolldown's binary).
+
 ### Hosting (Cloudflare Pages)
 
 **Status: live since 2026-10-14 — https://dental-chart.pages.dev/**
@@ -6777,7 +6814,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, evening (online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, night (code review: 8 fixes, migration 084; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone

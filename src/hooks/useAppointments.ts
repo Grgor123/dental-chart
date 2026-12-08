@@ -203,7 +203,13 @@ export function useNextFreeSlot(
  *  appointments don't block. Without a therapist, every appointment counts
  *  (a clinic with no team set up). `exceptId` leaves out the appointment
  *  being moved. */
-async function loadBusy(therapistId: string | null, from: Date, until: Date, exceptId?: string): Promise<BusyInterval[] | { error: string }> {
+async function loadBusy(
+  therapistId: string | null,
+  from: Date,
+  until: Date,
+  exceptId?: string,
+  onlyUnassigned = false,
+): Promise<BusyInterval[] | { error: string }> {
   let query = supabase
     .from('appointments')
     .select('id, starts_at, ends_at')
@@ -211,6 +217,7 @@ async function loadBusy(therapistId: string | null, from: Date, until: Date, exc
     .gt('ends_at', from.toISOString())
     .lt('starts_at', until.toISOString());
   if (therapistId) query = query.eq('therapist_id', therapistId);
+  else if (onlyUnassigned) query = query.is('therapist_id', null);
   const { data, error } = await query;
   if (error) return { error: error.message };
   return (data ?? [])
@@ -219,9 +226,17 @@ async function loadBusy(therapistId: string | null, from: Date, until: Date, exc
 }
 
 /** Is [startsAt, endsAt) still free for the therapist? Checked right before
- *  saving from the phone, since the list may be a few minutes old. */
-export async function isSlotStillFree(therapistId: string | null, startsAt: Date, endsAt: Date, exceptId?: string): Promise<boolean> {
-  const busy = await loadBusy(therapistId, startsAt, endsAt, exceptId);
+ *  saving from the phone, since the list may be a few minutes old.
+ *  `onlyUnassigned` (with no therapist): free among the unassigned
+ *  appointments — the "Nedodeljen" column, where an unassigned one stays. */
+export async function isSlotStillFree(
+  therapistId: string | null,
+  startsAt: Date,
+  endsAt: Date,
+  exceptId?: string,
+  onlyUnassigned = false,
+): Promise<boolean> {
+  const busy = await loadBusy(therapistId, startsAt, endsAt, exceptId, onlyUnassigned);
   return !('error' in busy) && busy.length === 0;
 }
 

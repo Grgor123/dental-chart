@@ -792,6 +792,28 @@ async function main() {
     }
   }
 
+  // 4ai. Internal stock functions (084_review_fixes.sql) — neither a signed-in
+  // user nor the anon key may call them at all (they take ids directly and
+  // don't check the practice). Called with random ids, so nothing changes
+  // even on a database without 084; only "permission denied" counts as a pass.
+  {
+    const anonClient = freshClient();
+    const nobody = crypto.randomUUID();
+    const calls = [
+      ['_stock_apply', { p_warehouse_id: nobody, p_article_id: nobody, p_quantity: 0, p_value: 0, p_kind: 'writeoff', p_document_id: null, p_line_id: null, p_item_id: null, p_room_id: null, p_on: '2100-01-01', p_invoice_line_id: null }],
+      ['_post_stock_document', { p_document_id: nobody, p_create_packages: false }],
+      ['_post_stock_outflow', { p_document_id: nobody }],
+      ['_post_stock_count', { p_document_id: nobody }],
+    ];
+    for (const [fn, args] of calls) {
+      for (const [who, client] of [['account 2', client2], ['an anonymous caller', anonClient]]) {
+        const { error } = await client.rpc(fn, args);
+        const denied = !!error && /permission denied/i.test(error.message);
+        check(`${who} cannot call ${fn}()`, denied, error ? error.message : 'call unexpectedly succeeded');
+      }
+    }
+  }
+
   // 4aa. Odpis / Vračilo / Poraba (071_stock_outflows.sql) — account 2 can't
   // write off from account 1's warehouse, and can't name account 1's article
   // or package on its own write-off.

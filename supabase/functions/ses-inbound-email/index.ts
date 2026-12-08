@@ -92,6 +92,8 @@ async function verifySns(m: SnsEnvelope): Promise<boolean> {
 
 /** The new text only: cut at the quoted original ("> …", "On … wrote:",
  *  "V tor., … napisal(a):", "From: / Od:" blocks, "-----Original Message-----"). */
+const DATE_LINE = /^(on|v|dne|am|le|il)\s/i;
+
 export function stripQuoted(text: string): string {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   let cut = lines.length;
@@ -99,12 +101,16 @@ export function stripQuoted(text: string): string {
     const line = lines[i].trim();
     const header =
       /^>/.test(line) ||
-      /(wrote|napisal|napisala|napisal\(a\)|schrieb|a écrit|ha scritto)\s*:?\s*$/i.test(line) ||
+      // "On … wrote:" / "V … je … napisal(a):" — the colon is required, and the
+      // line (or the one before, when the client wrapped it) starts like a date
+      // line or names an address; "…, kot je napisal" in a reply is the reply.
+      (/(wrote|napisal|napisala|napisal\(a\)|schrieb|a écrit|ha scritto)\s*:\s*$/i.test(line) &&
+        (DATE_LINE.test(line) || DATE_LINE.test((lines[i - 1] ?? '').trim()) || /@|<[^>]+>/.test(line))) ||
       /^-{2,}\s*(original message|izvirno sporočilo|prvotno sporočilo|forwarded message|posredovano sporočilo)/i.test(line) ||
       /^_{10,}$/.test(line) ||
       (/^(from|od):\s/i.test(line) && /^(sent|date|poslano|datum|to|za):\s/i.test((lines[i + 1] ?? '').trim()));
     if (header) {
-      cut = i > 0 && /^(on|v|dne|am|le|il)\s/i.test(lines[i - 1].trim()) && !/^>/.test(line) ? i - 1 : i;
+      cut = i > 0 && DATE_LINE.test(lines[i - 1].trim()) && !DATE_LINE.test(line) && !/^>/.test(line) ? i - 1 : i;
       break;
     }
   }
@@ -212,11 +218,14 @@ async function handleReceived(n: SesReceived): Promise<void> {
     channel: 'email',
     direction: 'in',
     address: from || 'neznan pošiljatelj',
-    subject: (email.subject ?? '').slice(0, 200) || null,
+    subject: (email.subject ?? '').replace(/[\r\n]+/g, ' ').slice(0, 200) || null,
     body,
     status: 'received',
     provider_message_id: messageId,
   });
+  // 23505: a parallel delivery of the same notification stored it (unique
+  // index, migration 084) — that one also forwards the copy.
+  if (error?.code === '23505') return;
   if (error) throw new Error(`patient_messages insert failed: ${error.message}`); // SNS retries
   await deleteFromS3(n);
 
@@ -240,7 +249,7 @@ async function handleReceived(n: SesReceived): Promise<void> {
         customDomainVerified: practice.custom_domain_verified,
       }),
       replyTo: from || null,
-      subject: `Odgovor pacienta ${name}: ${email.subject ?? ''}`.slice(0, 200),
+      subject: `Odgovor pacienta ${name}: ${(email.subject ?? '').replace(/[\r\n]+/g, ' ')}`.slice(0, 200),
       html: renderPlainEmail({
         practiceName: practice.name,
         heading: `Odgovor pacienta ${name}`,

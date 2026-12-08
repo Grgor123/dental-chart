@@ -155,7 +155,7 @@ function PatientThread({ patient, onBack }: { patient: PatientListItem; onBack: 
                   <span className={`flex-none font-semibold ${TONE[m.tone]}`}>{m.status}</span>
                 </div>
                 {m.note && <p className="mt-1 text-xs text-[var(--ink-soft,#45524f)]">{m.note}</p>}
-                {m.text && (m.channel === 'sms' || !m.text.trimStart().startsWith('<')) ? (
+                {m.text && !m.html ? (
                   <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-[var(--bg,#eef2f1)] p-2 text-sm">{m.text}</p>
                 ) : m.text ? (
                   <button type="button" onClick={() => setOpenEmail(m)} className="mt-1 text-sm font-semibold text-[var(--accent,#2e6e62)]">

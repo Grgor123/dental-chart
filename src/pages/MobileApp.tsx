@@ -290,7 +290,10 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   }
 
   const movingDuration = moving ? Math.round((Date.parse(moving.endsAt) - Date.parse(moving.startsAt)) / 60000) : 30;
-  const moveTherapistId = moving ? (moving.therapistId ?? bookingTherapistId) : null;
+  // A move keeps the appointment's own therapist; an unassigned one stays
+  // unassigned, so it is checked against the clinic's hours and the other
+  // unassigned appointments (review 2026-12-08).
+  const moveTherapistId = moving?.therapistId ?? null;
 
   async function confirmMove() {
     if (!moving || !moveTarget) return;
@@ -301,7 +304,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
       flash('Naročanje izven delovnega časa ni mogoče — izberite drug čas.');
       return;
     }
-    if (!(await isSlotStillFree(moveTherapistId, target, ends, moving.id))) {
+    if (!(await isSlotStillFree(moveTherapistId, target, ends, moving.id, !moveTherapistId))) {
       flash('Ta čas je že zaseden — izberite drugega.');
       return;
     }

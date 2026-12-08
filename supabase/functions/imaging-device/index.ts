@@ -316,10 +316,7 @@ Deno.serve(async (req) => {
       if (error.code === '23505') return json({ ok: true, target: 'duplicate' });
       return json({ error: 'save_failed' }, 500);
     }
-    if (session) {
-      await supabase.from('image_capture_sessions').update({ received_count: session.received_count + 1 }).eq('id', session.id);
-    }
-    await touchDevice();
+    await touchDevice(session?.id ?? null);
     return json({ ok: true, target: 'patient', patientName: fullName(p) });
   }
 
@@ -343,12 +340,10 @@ Deno.serve(async (req) => {
     return json({ ok: true, target: 'inbox', reason });
   }
 
-  async function touchDevice(): Promise<void> {
-    const now = new Date().toISOString();
-    await supabase
-      .from('imaging_devices')
-      .update({ last_upload_at: now, last_seen_at: now, upload_count: device.upload_count + 1 })
-      .eq('id', device.id);
+  /** Counts the upload on the device (and the waiting session) in one
+   *  statement — the helper sends a batch in parallel (migration 084). */
+  async function touchDevice(sessionId: string | null = null): Promise<void> {
+    await supabase.rpc('imaging_count_upload', { p_device_id: device.id, p_session_id: sessionId });
   }
 
   // 1. The patient waiting on the record.

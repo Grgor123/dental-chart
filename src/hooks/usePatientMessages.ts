@@ -31,6 +31,10 @@ export interface PatientMessage {
   /** The message exactly as sent (migration 030): SMS text, or the email's
       HTML body. Null for messages sent before it was stored. */
   text: string | null;
+  /** `text` is an email's HTML (shown in the viewer); otherwise plain text,
+   *  shown inline. Decided by where the message came from, not by its first
+   *  character — a reply "<3 hvala" is text (review 2026-12-08). */
+  html: boolean;
 }
 
 type Row = Record<string, unknown>;
@@ -77,6 +81,7 @@ function emailToMessage(row: Row): PatientMessage {
     tone: status.tone,
     note: row.status === 'failed' && row.error_message ? (row.error_message as string) : null,
     text: (row.body_html as string | null | undefined) ?? null,
+    html: true,
   };
 }
 
@@ -99,6 +104,7 @@ function reminderToMessage(row: Row): PatientMessage {
     tone: delivery.tone,
     note: reply,
     text: (row.message_text as string | null | undefined) ?? null,
+    html: false,
   };
 }
 
@@ -122,6 +128,7 @@ function handMessageToMessage(row: Row): PatientMessage {
     note: null,
     // Plain text: shown inline like an SMS.
     text: row.body as string,
+    html: false,
   };
 }
 
@@ -137,6 +144,7 @@ function consentToMessage(row: Row, phone: string | null): PatientMessage {
     tone: granted ? 'ok' : 'neutral',
     note: granted ? `Potrjeno ${dateTime(granted)}.` : null,
     text: (row.message_text as string | null | undefined) ?? null,
+    html: false,
   };
 }
 

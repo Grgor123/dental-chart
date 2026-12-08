@@ -1434,10 +1434,10 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                           <span className={`flex-none font-semibold ${MESSAGE_TONE_CLASSES[m.tone]}`}>{m.status}</span>
                         </div>
                         {m.note && <p className="mt-1 text-xs text-[var(--ink-soft,#45524f)]">{m.note}</p>}
-                        {m.text && (m.channel === 'sms' || !m.text.trimStart().startsWith('<')) && (
+                        {m.text && !m.html && (
                           <p className="mt-1.5 whitespace-pre-wrap break-words rounded bg-white p-2 text-xs text-[var(--ink,#1c2624)]">{m.text}</p>
                         )}
-                        {m.channel === 'email' && m.text && m.text.trimStart().startsWith('<') && (
+                        {m.text && m.html && (
                           <button
                             type="button"
                             onClick={() => setOpenEmail(m)}

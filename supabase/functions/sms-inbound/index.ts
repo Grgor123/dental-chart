@@ -118,6 +118,9 @@ Deno.serve(async (req) => {
   }
 
   const body = text.length > MAX_BODY ? `${text.slice(0, MAX_BODY - 1)}…` : text;
+  // The phone's receive time; an unreadable one falls back to now — throwing
+  // here would make the app retry the same SMS forever (review 2026-12-08).
+  const receivedAt = envelope.payload?.receivedAt ? new Date(envelope.payload.receivedAt) : null;
   const { error: insertError } = await supabase.from('patient_messages').insert({
     practice_id: PRACTICE_ID,
     patient_id: patientId,
@@ -127,8 +130,9 @@ Deno.serve(async (req) => {
     body: matches.length > 1 ? `${body}\n\n[Ta številka je vpisana pri ${matches.length} pacientih — pripisano tistemu, ki mu je bil zadnji poslan SMS.]` : body,
     status: 'received',
     provider_message_id: dedupeId,
-    ...(envelope.payload?.receivedAt ? { created_at: new Date(envelope.payload.receivedAt).toISOString() } : {}),
+    ...(receivedAt && !isNaN(receivedAt.getTime()) ? { created_at: receivedAt.toISOString() } : {}),
   });
-  if (insertError) return new Response('Store failed', { status: 500 }); // the app retries
+  // 23505: a parallel retry of the same SMS stored it already (migration 084).
+  if (insertError && insertError.code !== '23505') return new Response('Store failed', { status: 500 }); // the app retries
   return new Response('OK', { status: 200 });
 });

@@ -76,6 +76,10 @@ function isAscii(text: string): boolean {
 // RFC 2047 encoded-word — only needed for headers containing non-ASCII
 // (Slovene č/š/ž show up in practice names and subjects).
 function encodeHeaderValue(text: string): string {
+  // Never a line break in a header: a value taken from outside (an inbound
+  // email's subject, a patient's name) could otherwise add its own headers
+  // or body (review 2026-12-08).
+  text = text.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ');
   if (isAscii(text)) return text;
   return `=?UTF-8?B?${utf8Base64(text)}?=`;
 }
