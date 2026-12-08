@@ -48,16 +48,31 @@
   .back { border: none; background: none; padding: 0; margin: 0 0 12px; font: inherit; font-size: 14px; color: var(--accent); cursor: pointer; }
   .error { color: var(--danger); font-size: 14px; margin-top: 10px; }
   .chosen { background: #eef4f2; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-bottom: 14px; }
-  .days { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; scrollbar-width: thin; }
-  .day { flex: none; min-width: 64px; padding: 8px 6px; text-align: center; border: 1px solid var(--line); border-radius: 8px; background: #fff; font: inherit; color: var(--ink); cursor: pointer; }
-  .day small { display: block; font-size: 12px; color: var(--muted); text-transform: capitalize; }
-  .day b { display: block; font-size: 16px; }
-  .day.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .day.on small { color: #e3f0ed; }
-  .times { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; max-height: 260px; overflow-y: auto; }
-  .time { padding: 9px 0; font: inherit; font-size: 15px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; }
-  .time:hover { border-color: var(--accent); color: var(--accent); }
-  .dayname { font-size: 14px; color: var(--soft); margin: 0 0 8px; text-transform: capitalize; }
+  /* Step 3 — month calendar + times, like Calendly (Gregor 2026-12-08). */
+  body.wide .wrap { max-width: 860px; }
+  .picker { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 24px; align-items: start; }
+  .month { display: flex; align-items: center; justify-content: center; gap: 18px; margin: 4px 0 12px; }
+  .month b { font-size: 16px; min-width: 150px; text-align: center; text-transform: capitalize; }
+  .nav { width: 36px; height: 36px; border-radius: 50%; border: none; background: #eef4f2; color: var(--accent); font-size: 18px; line-height: 1; cursor: pointer; }
+  .nav:disabled { background: none; color: #c3cdca; cursor: default; }
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; text-align: center; }
+  .cal .wd { font-size: 12px; color: var(--muted); padding-bottom: 4px; }
+  .cal .d { position: relative; aspect-ratio: 1; max-width: 48px; width: 100%; margin: 0 auto; border-radius: 50%; border: none; background: none; font: inherit; font-size: 15px; color: #a7b2af; display: flex; align-items: center; justify-content: center; padding: 0; }
+  .cal .d.free { background: #e4f0ec; color: var(--accent); font-weight: 600; cursor: pointer; }
+  .cal .d.free:hover { background: #cfe5de; }
+  .cal .d.on { background: var(--accent); color: #fff; }
+  .cal .d.today::after { content: ''; position: absolute; bottom: 5px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; }
+  .slotcol h3 { font-size: 15px; font-weight: 600; margin: 8px 0 12px; text-transform: none; }
+  .slotcol h3::first-letter { text-transform: uppercase; }
+  .times { display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; padding-right: 4px; }
+  .time { padding: 11px 0; font: inherit; font-size: 15px; font-weight: 600; border: 1px solid var(--accent); border-radius: 6px; background: #fff; color: var(--accent); cursor: pointer; }
+  .time:hover { background: var(--accent); color: #fff; }
+  .tz { font-size: 12px; color: var(--muted); margin-top: 12px; }
+  @media (max-width: 640px) {
+    .picker { grid-template-columns: 1fr; gap: 16px; }
+    .times { display: grid; grid-template-columns: repeat(3, 1fr); max-height: none; overflow: visible; padding-right: 0; }
+    .slotcol h3 { margin-top: 0; }
+  }
   .center { text-align: center; padding: 24px 8px; }
   .ok { width: 48px; height: 48px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 26px; line-height: 48px; margin: 0 auto 10px; }
   .muted { color: var(--muted); font-size: 14px; }
@@ -93,7 +108,7 @@
     return '+' + dial + ' ' + raw.replace(/^0+/, '');
   }
   var state = { step: 1, visitType: null, contact: { firstName: '', lastName: '', country: 'SI', phone: '', email: '' }, consent: false,
-                session: null, slots: [], day: null, start: null, note: '', error: '', busy: false, turnstileToken: null };
+                session: null, slots: [], day: null, month: null, start: null, note: '', error: '', busy: false, turnstileToken: null };
   var turnstileWidget = null;
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -127,6 +142,51 @@
 
   function header() {
     return '<div class="practice">' + esc(config.practiceName) + '</div><h1>Naročite se na termin</h1>' + (state.step < 5 ? stepsBar() : '');
+  }
+
+  var WEEKDAYS = ['Pon', 'Tor', 'Sre', 'Čet', 'Pet', 'Sob', 'Ned'];
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function monthOf(key) { return key.slice(0, 7); }
+  function addMonth(month, n) {
+    var y = Number(month.slice(0, 4)), m = Number(month.slice(5, 7)) - 1 + n;
+    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    return y + '-' + pad(m + 1);
+  }
+
+  // Step 3: the month with the free days marked (click → its times on the
+  // right; below it on a phone), like Calendly.
+  function calendarHtml() {
+    var days = [];
+    state.slots.forEach(function (s) { var d = dayKey(s); if (days.indexOf(d) < 0) days.push(d); });
+    if (!state.day || days.indexOf(state.day) < 0) state.day = days[0];
+    if (!state.month) state.month = monthOf(state.day);
+    var firstMonth = monthOf(days[0]), lastMonth = monthOf(days[days.length - 1]);
+    var y = Number(state.month.slice(0, 4)), m = Number(state.month.slice(5, 7));
+    var title = new Intl.DateTimeFormat('sl-SI', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, 15)));
+    var lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7; // Monday first
+    var count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    var today = dayKey(new Date().toISOString());
+    var h = '<h2>Izberite dan in uro</h2><div class="picker"><div>' +
+      '<div class="month"><button class="nav" data-month="-1" aria-label="Prejšnji mesec"' + (state.month <= firstMonth ? ' disabled' : '') + '>‹</button>' +
+      '<b>' + esc(title) + '</b><button class="nav" data-month="1" aria-label="Naslednji mesec"' + (state.month >= lastMonth ? ' disabled' : '') + '>›</button></div>' +
+      '<div class="cal">' + WEEKDAYS.map(function (w) { return '<span class="wd">' + w + '</span>'; }).join('');
+    for (var i = 0; i < lead; i++) h += '<span></span>';
+    for (var d = 1; d <= count; d++) {
+      var key = state.month + '-' + pad(d);
+      var free = days.indexOf(key) >= 0;
+      var cls = 'd' + (free ? ' free' : '') + (key === state.day ? ' on' : '') + (key === today ? ' today' : '');
+      h += free ? '<button class="' + cls + '" data-day="' + key + '">' + d + '</button>' : '<span class="' + cls + '">' + d + '</span>';
+    }
+    h += '</div></div><div class="slotcol">';
+    var daySlots = state.slots.filter(function (s) { return dayKey(s) === state.day; });
+    if (monthOf(state.day) !== state.month) {
+      h += '<p class="muted">Izberite dan v koledarju.</p>';
+    } else {
+      h += '<h3>' + esc(longDate(daySlots[0])) + '</h3><div class="times">';
+      daySlots.forEach(function (s) { h += '<button class="time" data-start="' + esc(s) + '">' + esc(timeOf(s)) + '</button>'; });
+      h += '</div>';
+    }
+    return h + '</div></div><p class="tz">Časi so po slovenskem času.</p>';
   }
 
   function errorHtml() { return state.error ? '<p class="error">' + state.error + '</p>' : ''; }
@@ -165,19 +225,7 @@
       } else if (state.slots.length === 0) {
         h += '<p>V naslednjih tednih ni prostih terminov.' + callUs() + '</p>';
       } else {
-        var days = [];
-        state.slots.forEach(function (s) { var d = dayKey(s); if (days.indexOf(d) < 0) days.push(d); });
-        if (!state.day || days.indexOf(state.day) < 0) state.day = days[0];
-        h += '<h2>Izberite termin</h2><div class="days">';
-        days.forEach(function (d) {
-          var first = state.slots.filter(function (s) { return dayKey(s) === d; })[0];
-          h += '<button class="day' + (d === state.day ? ' on' : '') + '" data-day="' + d + '"><small>' + esc(fmt(first, { weekday: 'short' })) + '</small><b>' +
-               esc(fmt(first, { day: 'numeric' })) + '.</b><small>' + esc(fmt(first, { month: 'short' })) + '</small></button>';
-        });
-        var daySlots = state.slots.filter(function (s) { return dayKey(s) === state.day; });
-        h += '</div><p class="dayname">' + esc(longDate(daySlots[0])) + '</p><div class="times">';
-        daySlots.forEach(function (s) { h += '<button class="time" data-start="' + esc(s) + '">' + esc(timeOf(s)) + '</button>'; });
-        h += '</div>';
+        h += calendarHtml();
       }
     } else if (state.step === 4) {
       h += '<button class="back" data-go="3">← Izberi drug termin</button>' +
@@ -189,6 +237,7 @@
       h += '<div class="center"><div class="ok">✓</div><h2>Naročeni ste</h2><p><b>' + esc(state.visitType.name) + '</b><br>' + esc(longDate(state.start)) + ' ob ' + esc(timeOf(state.start)) +
         '</p><p class="muted">Potrditev smo poslali na ' + esc(state.contact.email) + '. Če termina ne morete obiskati, nas prosim pravočasno obvestite.</p></div>';
     }
+    document.body.classList.toggle('wide', state.step === 3 && !state.busy && state.slots.length > 0);
     app.innerHTML = h;
     bind();
     if (state.step === 2) mountCaptcha();
@@ -210,7 +259,16 @@
         if (state.step === 3) loadSlots(); else render();
       };
     });
-    app.querySelectorAll('[data-day]').forEach(function (b) { b.onclick = function () { state.day = b.getAttribute('data-day'); render(); }; });
+    app.querySelectorAll('[data-day]').forEach(function (b) { b.onclick = function () { state.day = b.getAttribute('data-day'); state.month = monthOf(state.day); render(); }; });
+    app.querySelectorAll('[data-month]').forEach(function (b) {
+      b.onclick = function () {
+        state.month = addMonth(state.month, Number(b.getAttribute('data-month')));
+        // The first free day of the new month, like Calendly.
+        var first = state.slots.map(dayKey).filter(function (k) { return monthOf(k) === state.month; })[0];
+        if (first) state.day = first;
+        render();
+      };
+    });
     app.querySelectorAll('[data-start]').forEach(function (b) { b.onclick = function () { state.start = b.getAttribute('data-start'); state.step = 4; state.error = ''; render(); }; });
     var form = document.getElementById('details');
     if (form) {
@@ -260,7 +318,7 @@
         if (data.expired) state.session = null;
         state.step = 2; render(); return;
       }
-      state.session = data.session; state.slots = data.slots; state.step = 3; render();
+      state.session = data.session; state.slots = data.slots; state.month = null; state.step = 3; render();
     }).catch(function () { state.busy = false; state.error = 'Povezava ni uspela. Poskusite znova.'; render(); });
   }
 
