@@ -10,6 +10,10 @@ import { downloadText, priceListTemplateCsv, readSpreadsheet, type Sheet } from 
 
 interface PriceListImportDialogProps {
   services: Service[];
+  /** Other issuers' services: šifre are unique per practice, so a row with
+   *  one of their codes can't be created here — it is shown as an error
+   *  instead of failing the whole import (code review 2026-12-08). */
+  otherServices?: Service[];
   /** The ZZZS catalogue, to check zzzs_sifra values (empty until loaded). */
   zzzsEntries: Map<string, ZzzsEntry>;
   zzzsLoading: boolean;
@@ -53,7 +57,7 @@ function parseNumber(text: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-function buildPreview(sheet: Sheet, services: Service[], zzzsEntries: Map<string, ZzzsEntry>): { rows: PreviewRow[]; error?: string } {
+function buildPreview(sheet: Sheet, services: Service[], zzzsEntries: Map<string, ZzzsEntry>, otherServices: Service[] = []): { rows: PreviewRow[]; error?: string } {
   if (sheet.length < 2) return { rows: [], error: 'Datoteka nima vrstic s storitvami (prva vrstica mora biti glava stolpcev).' };
   const headers = sheet[0].map(normalizeHeader);
   const col = Object.fromEntries(
@@ -65,6 +69,7 @@ function buildPreview(sheet: Sheet, services: Service[], zzzsEntries: Map<string
 
   const byCode = new Map(services.filter((s) => s.code).map((s) => [(s.code as string).toLowerCase(), s]));
   const byName = new Map(services.map((s) => [s.name.toLowerCase(), s]));
+  const otherByCode = new Map(otherServices.filter((s) => s.code).map((s) => [(s.code as string).toLowerCase(), s]));
   const seen = new Set<string>();
   const cell = (row: string[], field: keyof typeof HEADER_ALIASES) => (col[field] >= 0 ? (row[col[field]] ?? '').trim() : '');
 
@@ -99,6 +104,8 @@ function buildPreview(sheet: Sheet, services: Service[], zzzsEntries: Map<string
     seen.add(key);
 
     const existing = data.code ? byCode.get(data.code.toLowerCase()) : byName.get(data.name.toLowerCase());
+    const elsewhere = !existing && data.code ? otherByCode.get(data.code.toLowerCase()) : undefined;
+    if (elsewhere) return fail(`Šifra ${data.code} je že pri drugem izdajatelju (»${elsewhere.name}«).`);
     if (existing) {
       data.existingId = existing.id;
       return { line: i + 2, status: 'update', message: existing.isActive ? 'Posodobi obstoječo' : 'Posodobi in obnovi iz arhiva', data };
@@ -114,7 +121,7 @@ const STATUS_CLASS: Record<RowStatus, string> = {
   error: 'text-[var(--danger,#b3261e)]',
 };
 
-export function PriceListImportDialog({ services, zzzsEntries, zzzsLoading, onImport, onClose }: PriceListImportDialogProps) {
+export function PriceListImportDialog({ services, otherServices = [], zzzsEntries, zzzsLoading, onImport, onClose }: PriceListImportDialogProps) {
   const [fileName, setFileName] = useState('');
   const [preview, setPreview] = useState<PreviewRow[] | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -127,7 +134,7 @@ export function PriceListImportDialog({ services, zzzsEntries, zzzsLoading, onIm
     setPreview(null);
     setResult(null);
     try {
-      const built = buildPreview(await readSpreadsheet(file), services, zzzsEntries);
+      const built = buildPreview(await readSpreadsheet(file), services, zzzsEntries, otherServices);
       setFileError(built.error ?? null);
       setPreview(built.error ? null : built.rows);
     } catch (e) {

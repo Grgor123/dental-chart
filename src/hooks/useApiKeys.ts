@@ -28,8 +28,15 @@ export interface ApiKey {
 
 function newKey(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(40));
-  return `dc_${Array.from(bytes, (b) => chars[b % chars.length]).join('')}`;
+  // Every character equally likely: bytes 248–255 are skipped (b % 62 on
+  // 0–255 favoured the first 8 characters — code review 2026-12-08).
+  let key = '';
+  while (key.length < 40) {
+    for (const b of crypto.getRandomValues(new Uint8Array(48))) {
+      if (b < 248 && key.length < 40) key += chars[b % chars.length];
+    }
+  }
+  return `dc_${key}`;
 }
 
 async function sha256Hex(text: string): Promise<string> {

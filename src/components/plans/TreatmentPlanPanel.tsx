@@ -415,9 +415,14 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
                     </td>
                     <td className="py-1 pr-1 text-right">
                       {editable ? (
+                        // Typed freely, read on leaving the field — re-parsing every
+                        // keystroke ate the decimal comma (0,5 couldn't be typed) and
+                        // an emptied field turned back into 0 (code review 2026-12-08).
                         <input
-                          value={String(item.quantity).replace('.', ',')}
-                          onChange={(e) => changeItem(variant.id, item.id, { quantity: Math.max(parseNumber(e.target.value), 0) })}
+                          key={`q-${item.id}-${item.quantity}`}
+                          defaultValue={String(item.quantity).replace('.', ',')}
+                          onBlur={(e) => changeItem(variant.id, item.id, { quantity: Math.max(parseNumber(e.target.value), 0) })}
+                          inputMode="decimal"
                           className={CELL + ' text-right'}
                         />
                       ) : (
@@ -427,6 +432,7 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
                     <td className="py-1 pr-1 text-right">
                       {editable ? (
                         <input
+                          key={`p-${item.id}-${item.unitPriceEur}`}
                           defaultValue={item.unitPriceEur.toFixed(2).replace('.', ',')}
                           onBlur={(e) => changeItem(variant.id, item.id, { unitPriceEur: Math.max(parseNumber(e.target.value), 0) })}
                           className={CELL + ' text-right'}
@@ -438,8 +444,10 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
                     <td className="py-1 pr-1 text-right">
                       {editable ? (
                         <input
-                          value={item.discountPercent ? String(item.discountPercent).replace('.', ',') : ''}
-                          onChange={(e) => changeItem(variant.id, item.id, { discountPercent: Math.min(Math.max(parseNumber(e.target.value), 0), 100) })}
+                          key={`d-${item.id}-${item.discountPercent}`}
+                          defaultValue={item.discountPercent ? String(item.discountPercent).replace('.', ',') : ''}
+                          onBlur={(e) => changeItem(variant.id, item.id, { discountPercent: Math.min(Math.max(parseNumber(e.target.value), 0), 100) })}
+                          inputMode="decimal"
                           className={CELL + ' text-right'}
                         />
                       ) : item.discountPercent ? (

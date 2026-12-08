@@ -5860,6 +5860,23 @@ sheet "To test"):
 - `TimeGrid`: an end at/after midnight = 24:00 (`endMinutesOn`); GMT label from
   the browser's offset.
 
+**Round 6** (settings, predračun, issuers, integrations; 10 fixes; app only).
+**Not yet tested by Gregor** (feature list row 118, sheet "To test"):
+
+- `useTreatmentPlan.saveDraft` is queued (one save at a time) and deletes from
+  `stored` (every id loaded or written), not the last loaded copy; a failed
+  first option removes the new plan (`createPlan`).
+- `TreatmentPlanPanel` quantity / price / discount: `defaultValue` + `onBlur`
+  (keyed by value), so "0,5" can be typed.
+- `useIssuers.saveDetails` no longer writes print settings (`savePrint` owns
+  them).
+- Cenik `ServiceRow.commit`: queued, built from `latest` (the row once pending
+  saves finish).
+- `PriceListImportDialog` `otherServices`: another issuer's šifra → error row.
+- Integracije: optimistic `localEvents` / `localEmailTypes` until saves finish;
+  "Dodaj" checks events before `setAdding`; failed webhook delete / key revoke
+  shown; `newKey()` uses rejection sampling.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6903,7 +6920,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, night (code review: 5 rounds, 48 fixes, migrations 084–087; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, night (code review: 6 rounds, 58 fixes, migrations 084–087; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone

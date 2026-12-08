@@ -149,29 +149,17 @@ export function useIssuers() {
     [reload],
   );
 
-  /** Saves an issuer's details; the print settings go to the practice. */
+  /** Saves an issuer's details. The print settings are NOT touched here:
+   *  Tiskanje saves them itself (savePrint), and the form's copy of them was
+   *  from when it opened — saving the address wrote an old receipt width back
+   *  (code review 2026-12-08). */
   const saveDetails = useCallback(
     async (id: string, details: InvoiceSettings): Promise<{ error?: string }> => {
       if (!practiceId) return { error: 'Ordinacija ni bila najdena — poskusite znova po ponovni prijavi.' };
       const current = issuers.find((i) => i.id === id);
-      const printChanged =
-        !current ||
-        current.details.receiptWidthMm !== details.receiptWidthMm ||
-        current.details.defaultPrintFormat !== details.defaultPrintFormat;
       const issuerChanged = !current || JSON.stringify(detailsToRow(current.details)) !== JSON.stringify(detailsToRow(details));
       if (issuerChanged) {
         const { error: e } = await supabase.from('issuers').update(detailsToRow(details)).eq('id', id);
-        if (e) return { error: translate(e.message) };
-      }
-      if (printChanged) {
-        const { error: e } = await supabase
-          .from('invoice_settings')
-          .update({
-            receipt_width_mm: details.receiptWidthMm,
-            default_print_format: details.defaultPrintFormat,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('practice_id', practiceId);
         if (e) return { error: translate(e.message) };
       }
       await reload();

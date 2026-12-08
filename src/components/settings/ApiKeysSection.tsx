@@ -182,10 +182,13 @@ export function ApiKeysSection() {
         <ConfirmDialog
           confirmLabel="Prekliči ključ"
           onCancel={() => setConfirmRevoke(null)}
-          onConfirm={() => {
+          onConfirm={async () => {
             const k = confirmRevoke;
             setConfirmRevoke(null);
-            revokeKey(k.id);
+            // A failed revoke is shown — the key would otherwise stay valid
+            // unnoticed (code review 2026-12-08).
+            const result = await revokeKey(k.id);
+            if (result.error) setFormError(`Ključa »${k.name}« ni bilo mogoče preklicati: ${result.error}`);
           }}
         >
           Ali res želite preklicati ključ <strong>{confirmRevoke.name}</strong>? Orodja, ki ga uporabljajo, ne bodo več mogla pošiljati

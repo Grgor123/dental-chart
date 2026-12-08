@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import {
   isValidWebhookUrl,
   useWebhooks,
@@ -118,8 +118,26 @@ function WebhookCard({
   const [headers, setHeaders] = useState<HeaderRow[]>(headerRows(webhook.headers));
   const [bodyNote, setBodyNote] = useState<Note>(null);
   const [headersNote, setHeadersNote] = useState<Note>(null);
+  // Ticks shown and saved from here until every started save is done — a
+  // second quick tick used to start from the last LOADED list and drop the
+  // first (code review 2026-12-08).
+  const [localEvents, setLocalEvents] = useState<WebhookEvent[] | null>(null);
+  const [localEmailTypes, setLocalEmailTypes] = useState<string[] | null>(null);
+  const pendingLists = useRef(0);
+  const events = localEvents ?? webhook.events;
+  const emailTypes = localEmailTypes ?? webhook.emailTypes;
 
-  const receivesGranted = webhook.events.includes('consent_granted');
+  async function commitList(fields: WebhookFields) {
+    pendingLists.current += 1;
+    await commit(fields);
+    pendingLists.current -= 1;
+    if (pendingLists.current === 0) {
+      setLocalEvents(null);
+      setLocalEmailTypes(null);
+    }
+  }
+
+  const receivesGranted = events.includes('consent_granted');
   const problem = custom ? templateError(template) : null;
   const preview = problem
     ? null
@@ -139,12 +157,13 @@ function WebhookCard({
   }
 
   function toggleEvent(event: WebhookEvent, on: boolean) {
-    const next = WEBHOOK_EVENTS.map((e) => e.key).filter((k) => (k === event ? on : webhook.events.includes(k)));
+    const next = WEBHOOK_EVENTS.map((e) => e.key).filter((k) => (k === event ? on : events.includes(k)));
     if (next.length === 0) {
       setMessage({ kind: 'error', text: 'Izberite vsaj en dogodek.' });
       return;
     }
-    commit({ events: next });
+    setLocalEvents(next);
+    void commitList({ events: next });
   }
 
   async function saveBody() {
@@ -229,13 +248,13 @@ function WebhookCard({
         <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Dogodki:</span>
         {WEBHOOK_EVENTS.map((e) => (
           <label key={e.key} className="flex items-center gap-2">
-            <input type="checkbox" checked={webhook.events.includes(e.key)} onChange={(ev) => toggleEvent(e.key, ev.target.checked)} />
+            <input type="checkbox" checked={events.includes(e.key)} onChange={(ev) => toggleEvent(e.key, ev.target.checked)} />
             {e.label}
           </label>
         ))}
       </div>
 
-      {webhook.events.includes('email_sent') && (
+      {events.includes('email_sent') && (
         <div className="flex flex-col gap-1.5 rounded bg-[#f7faf9] p-3">
           <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">
             Katere e-pošte sprožijo dogodek (ime e-pošte pride kot »tag«, le za paciente s soglasjem):
@@ -245,20 +264,18 @@ function WebhookCard({
               <label key={t.key} className="flex items-center gap-2">
                 <input
                   type="checkbox"
-                  checked={webhook.emailTypes.includes(t.key)}
-                  onChange={(ev) =>
-                    commit({
-                      emailTypes: WEBHOOK_EMAIL_TYPES.map((x) => x.key).filter((k) =>
-                        k === t.key ? ev.target.checked : webhook.emailTypes.includes(k)
-                      ),
-                    })
-                  }
+                  checked={emailTypes.includes(t.key)}
+                  onChange={(ev) => {
+                    const next = WEBHOOK_EMAIL_TYPES.map((x) => x.key).filter((k) => (k === t.key ? ev.target.checked : emailTypes.includes(k)));
+                    setLocalEmailTypes(next);
+                    void commitList({ emailTypes: next });
+                  }}
                 />
                 {t.label}
               </label>
             ))}
           </div>
-          {webhook.emailTypes.length === 0 && (
+          {emailTypes.length === 0 && (
             <span className="text-xs text-[#6b4a00]">Izberite vsaj eno e-pošto, sicer se ta dogodek ne sproži.</span>
           )}
         </div>
@@ -445,11 +462,12 @@ export function IntegrationsSection() {
       setAddError('URL mora začeti s https:// in vsebovati domeno.');
       return;
     }
-    setAdding(true);
+    // Checked before "Dodajam …" — it used to leave the button stuck (code review 2026-12-08).
     if (newEvents.length === 0) {
       setAddError('Izberite vsaj en dogodek.');
       return;
     }
+    setAdding(true);
     const result = await createWebhook(name || 'Integracija', url, newEvents);
     setAdding(false);
     setAddError(result.error ?? null);
@@ -606,10 +624,11 @@ export function IntegrationsSection() {
         <ConfirmDialog
           confirmLabel="Izbriši"
           onCancel={() => setConfirmDelete(null)}
-          onConfirm={() => {
+          onConfirm={async () => {
             const w = confirmDelete;
             setConfirmDelete(null);
-            deleteWebhook(w.id);
+            const result = await deleteWebhook(w.id);
+            if (result?.error) setAddError(`Integracije »${w.name}« ni bilo mogoče izbrisati: ${result.error}`);
           }}
         >
           Ali res želite izbrisati integracijo <strong>{confirmDelete.name}</strong>? Pošiljanje se takoj ustavi, izbriše se tudi njen

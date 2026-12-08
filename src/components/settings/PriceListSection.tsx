@@ -312,6 +312,7 @@ export function PriceListSection() {
       {dialog === 'import' && (
         <PriceListImportDialog
           services={viewServices}
+          otherServices={viewIssuer ? services.filter((s) => (s.issuerId ?? defaultIssuerId) !== viewIssuer.id) : []}
           zzzsEntries={catalogue.entries}
           zzzsLoading={catalogue.loading}
           onImport={(rows) => importServices(rows, viewIssuer?.id ?? null)}
@@ -471,32 +472,45 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, issuers, link, o
 
   const vatOptions = VAT_PRESETS.includes(vatRate) ? VAT_PRESETS : [...VAT_PRESETS, vatRate].sort((a, b) => a - b);
 
-  async function commit(next: Partial<ServiceFields>) {
-    const fields: ServiceFields = { ...saved.current, ...next };
+  // The row as it will be once every started save is done, and the saves
+  // themselves, one after another. A second edit used to start from
+  // saved.current while the first save was still running, and sent the
+  // first field's OLD value back (code review 2026-12-08).
+  const latest = useRef<ServiceFields>(saved.current);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+
+  function commit(next: Partial<ServiceFields>): Promise<void> {
+    const base = latest.current;
+    const fields: ServiceFields = { ...base, ...next };
     const unchanged =
-      fields.name === saved.current.name &&
-      fields.code === saved.current.code &&
-      fields.categoryId === saved.current.categoryId &&
-      fields.priceEur === saved.current.priceEur &&
-      fields.vatRate === saved.current.vatRate &&
-      fields.unit === saved.current.unit &&
-      fields.zzzsCode === saved.current.zzzsCode &&
-      fields.issuerId === saved.current.issuerId;
-    if (unchanged) return;
-    setBusy(true);
-    const result = await onSave(fields);
-    setBusy(false);
-    if (result.error) {
-      setError(result.error);
-      return;
-    }
-    setError(null);
-    saved.current = fields;
+      fields.name === base.name &&
+      fields.code === base.code &&
+      fields.categoryId === base.categoryId &&
+      fields.priceEur === base.priceEur &&
+      fields.vatRate === base.vatRate &&
+      fields.unit === base.unit &&
+      fields.zzzsCode === base.zzzsCode &&
+      fields.issuerId === base.issuerId;
+    if (unchanged) return queue.current;
+    latest.current = fields;
+    queue.current = queue.current.then(async () => {
+      setBusy(true);
+      const result = await onSave(fields);
+      setBusy(false);
+      if (result.error) {
+        setError(result.error);
+        latest.current = saved.current; // back to what is stored
+        return;
+      }
+      setError(null);
+      saved.current = fields;
+    });
+    return queue.current;
   }
 
   function handleNameBlur() {
     if (!name.trim()) {
-      setName(saved.current.name); // never allow an empty name
+      setName(latest.current.name); // never allow an empty name
       return;
     }
     commit({ name: name.trim() });
@@ -506,7 +520,7 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, issuers, link, o
     const parsed = parsePrice(priceStr);
     if (parsed === null) {
       setError('Neveljavna cena.');
-      setPriceStr(priceText(saved.current.priceEur));
+      setPriceStr(priceText(latest.current.priceEur));
       return;
     }
     setPriceStr(priceText(parsed));
@@ -515,7 +529,7 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, issuers, link, o
 
   function handleUnitBlur() {
     if (!unit.trim()) {
-      setUnit(saved.current.unit); // a line always has a unit
+      setUnit(latest.current.unit); // a line always has a unit
       return;
     }
     setUnit(unit.trim());
@@ -527,7 +541,7 @@ function ServiceRow({ service, categories, zzzsOn, zzzsEntries, issuers, link, o
     // Only a code from the catalogue (checked once it's loaded).
     if (next && zzzsEntries.size > 0 && !zzzsEntries.has(next)) {
       setError(`Šifre ${next} ni v šifrantu ZZZS.`);
-      setZzzsCode(saved.current.zzzsCode);
+      setZzzsCode(latest.current.zzzsCode);
       return;
     }
     setZzzsCode(next);

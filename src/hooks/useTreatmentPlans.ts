@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { usePracticeContext } from '../contexts/PracticeContext';
 
@@ -195,7 +195,11 @@ export function usePatientPlans(patientId: string) {
     const { error: variantError } = await supabase
       .from('treatment_plan_variants')
       .insert({ plan_id: data.id, practice_id: practiceId, name: 'Predlagano zdravljenje', sort_order: 0 });
-    if (variantError) return { error: variantError.message };
+    if (variantError) {
+      // No plan without its first option (and no stray PR number) — code review 2026-12-08.
+      await supabase.from('treatment_plans').delete().eq('id', data.id);
+      return { error: variantError.message };
+    }
     reload();
     return { id: data.id as string };
   }, [patientId, practiceId, reload]);
@@ -218,12 +222,25 @@ export function useTreatmentPlan(planId: string) {
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
 
+  // What is stored, as far as this page knows: every id loaded or written.
+  // Deletions are worked out from this, not from the last loaded copy, and
+  // saves run one after another — overlapping saves (autosave, closing,
+  // print / send) used to miss an item inserted a moment earlier, so a
+  // removed item came back (code review 2026-12-08).
+  const stored = useRef({ items: new Set<string>(), variants: new Set<string>() });
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+
   useEffect(() => {
     let cancelled = false;
     loadPlans({ planId }).then((result) => {
       if (cancelled) return;
       setError(result.error ?? null);
-      setPlan(result.plans?.[0] ?? null);
+      const loaded = result.plans?.[0] ?? null;
+      for (const v of loaded?.variants ?? []) {
+        stored.current.variants.add(v.id);
+        for (const it of v.items) stored.current.items.add(it.id);
+      }
+      setPlan(loaded);
       setLoading(false);
     });
     return () => {
@@ -236,7 +253,7 @@ export function useTreatmentPlan(planId: string) {
   /** Saves a draft: plan fields, then variants and items (upserted by id),
    *  then removes what's no longer there — new rows first, so a failed save
    *  never empties the plan. */
-  const saveDraft = useCallback(
+  const saveDraftNow = useCallback(
     async (draft: PlanDraft): Promise<{ error?: string }> => {
       if (!plan) return { error: 'Predračun ni naložen.' };
       const { error: planError } = await supabase
@@ -249,6 +266,7 @@ export function useTreatmentPlan(planId: string) {
           draft.variants.map((v, i) => ({ id: v.id, plan_id: planId, practice_id: practiceId, name: v.name.trim() || `Možnost ${i + 1}`, sort_order: i }))
         );
         if (variantError) return { error: variantError.message };
+        for (const v of draft.variants) stored.current.variants.add(v.id);
       }
       const items = draft.variants.flatMap((v) =>
         v.items.map((it, i) => ({
@@ -271,23 +289,35 @@ export function useTreatmentPlan(planId: string) {
       if (items.length > 0) {
         const { error: itemError } = await supabase.from('treatment_plan_items').upsert(items);
         if (itemError) return { error: itemError.message };
+        for (const it of items) stored.current.items.add(it.id);
       }
       const keepItems = new Set(items.map((i) => i.id));
-      const goneItems = plan.variants.flatMap((v) => v.items.map((i) => i.id)).filter((id) => !keepItems.has(id));
+      const goneItems = [...stored.current.items].filter((id) => !keepItems.has(id));
       if (goneItems.length > 0) {
         const { error: deleteError } = await supabase.from('treatment_plan_items').delete().in('id', goneItems);
         if (deleteError) return { error: deleteError.message };
+        for (const id of goneItems) stored.current.items.delete(id);
       }
       const keepVariants = new Set(draft.variants.map((v) => v.id));
-      const goneVariants = plan.variants.map((v) => v.id).filter((id) => !keepVariants.has(id));
+      const goneVariants = [...stored.current.variants].filter((id) => !keepVariants.has(id));
       if (goneVariants.length > 0) {
         const { error: deleteError } = await supabase.from('treatment_plan_variants').delete().in('id', goneVariants);
         if (deleteError) return { error: deleteError.message };
+        for (const id of goneVariants) stored.current.variants.delete(id);
       }
       reload();
       return {};
     },
     [plan, planId, practiceId, reload]
+  );
+  /** Queued: a save starts only when the previous one has finished. */
+  const saveDraft = useCallback(
+    (draft: PlanDraft): Promise<{ error?: string }> => {
+      const next = queue.current.then(() => saveDraftNow(draft));
+      queue.current = next.catch(() => undefined);
+      return next;
+    },
+    [saveDraftNow]
   );
 
   const rpc = useCallback(
