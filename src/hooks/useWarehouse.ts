@@ -1006,6 +1006,19 @@ export async function createStockDocument(
   kind: 'receipt' | 'opening' | OutflowKind | 'inventory',
 ): Promise<{ id?: string; error?: string }> {
   if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
+  if (kind === 'inventory') {
+    // One count at a time per issuer (Gregor 2026-12-08) — also when another
+    // device started one meanwhile.
+    const open = await supabase
+      .from('stock_documents')
+      .select('id')
+      .eq('issuer_id', issuerId)
+      .eq('kind', 'inventory')
+      .eq('status', 'draft')
+      .limit(1);
+    if (open.error) return { error: open.error.message };
+    if (open.data?.length) return { error: 'Inventura je že v teku — najprej jo dokončajte (potrdite ali izbrišite), nato začnite novo.' };
+  }
   const { data, error } = await supabase
     .from('stock_documents')
     .insert({

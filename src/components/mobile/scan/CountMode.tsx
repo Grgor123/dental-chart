@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAppNav } from '../../../contexts/AppNavContext';
 import { parseUdi } from '../../../lib/udi';
 import {
   createStockDocument,
@@ -73,6 +74,18 @@ export function CountMode({ issuers, articlesHook }: { issuers: Issuer[]; articl
   return (
     <div className="flex flex-col gap-3">
       <MessageCard message={message} />
+      {issuers.length > 1 && (
+        <label className={mobileLabel}>
+          Izdajatelj
+          <select value={issuer.id} onChange={(e) => setIssuerId(e.target.value)} className={mobileInput}>
+            {issuers.map((i) => (
+              <option key={i.id} value={i.id}>
+                {issuerLabel(i)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {inProgress.length > 0 && (
         <Card title="Inventura v teku">
           {inProgress.map((d) => (
@@ -87,40 +100,35 @@ export function CountMode({ issuers, articlesHook }: { issuers: Issuer[]; articl
           ))}
         </Card>
       )}
-      <Card title="Nova inventura">
-        {issuers.length > 1 && (
-          <label className={mobileLabel}>
-            Izdajatelj
-            <select value={issuer.id} onChange={(e) => setIssuerId(e.target.value)} className={mobileInput}>
-              {issuers.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {issuerLabel(i)}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {issuerWarehouses.length > 1 && (
-          <label className={mobileLabel}>
-            Skladišče
-            <select value={chosen ?? ''} onChange={(e) => setWarehouseId(e.target.value)} className={mobileInput}>
-              {issuerWarehouses.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <button
-          type="button"
-          disabled={!chosen}
-          onClick={() => chosen && setSession({ documentId: null, warehouseId: chosen, docDate: todayLjubljana(), note: '' })}
-          className={inProgress.length ? 'rounded-full border border-[var(--line,#ccd6d4)] px-4 py-3 text-base' : primaryButton}
-        >
-          Začni inventuro
-        </button>
-      </Card>
+      {inProgress.length > 0 ? (
+        <p className="px-1 text-xs text-[var(--muted,#6f7c79)]">
+          Nove inventure ni mogoče začeti, dokler ta ni dokončana — nadaljujte jo zgoraj; potrdite ali izbrišite jo na računalniku (Skladišče →
+          Inventura).
+        </p>
+      ) : (
+        <Card title="Nova inventura">
+          {issuerWarehouses.length > 1 && (
+            <label className={mobileLabel}>
+              Skladišče
+              <select value={chosen ?? ''} onChange={(e) => setWarehouseId(e.target.value)} className={mobileInput}>
+                {issuerWarehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            disabled={!chosen}
+            onClick={() => chosen && setSession({ documentId: null, warehouseId: chosen, docDate: todayLjubljana(), note: '' })}
+            className={primaryButton}
+          >
+            Začni inventuro
+          </button>
+        </Card>
+      )}
     </div>
   );
 }
@@ -213,13 +221,19 @@ function CountSession({
     return true;
   }
 
+  // Not autosaved (Gregor 2026-12-08, like Prevzem): the count is kept only by
+  // "Shrani in zapri"; leaving with unsaved counts asks first.
+  const { setLeaveGuard } = useAppNav();
   useEffect(() => {
-    if (!dirty || saving) return;
-    const t = window.setTimeout(() => void save(), 1500);
-    return () => window.clearTimeout(t);
-    // save() reads the latest state through the ref.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, counts, found, saving]);
+    if (!dirty) return;
+    setLeaveGuard?.(() => true);
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      setLeaveGuard?.(null);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [dirty, setLeaveGuard]);
 
   function touch(articleId: string) {
     setOrder((o) => [articleId, ...o.filter((x) => x !== articleId)]);
@@ -339,14 +353,14 @@ function CountSession({
         )}
       </Card>
       <p className="px-1 text-xs text-[var(--muted,#6f7c79)]">
-        {saving ? 'Shranjujem …' : dirty ? 'Neshranjene spremembe …' : documentId ? 'Shranjeno.' : ''} Šteje se le to, kar preštejete. »Potrdi
+        {saving ? 'Shranjujem …' : dirty ? 'Ni shranjeno — shranite z »Shrani in zapri«.' : documentId ? 'Shranjeno.' : ''} Šteje se le to, kar preštejete. »Potrdi
         inventuro« (knjiženje razlik) naredite na računalniku: Skladišče → Inventura.
       </p>
       <button
         type="button"
         disabled={saving || !loaded}
         onClick={async () => {
-          if (order.length === 0 && !documentId) {
+          if (!dirty && !documentId) {
             onDone(null);
             return;
           }
@@ -355,7 +369,7 @@ function CountSession({
         }}
         className={primaryButton}
       >
-        Končano za zdaj
+        Shrani in zapri
       </button>
     </div>
   );

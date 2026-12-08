@@ -613,7 +613,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
             action();
           }}
         >
-          Ali res želite zapustiti prevzem? Skenirani podatki niso shranjeni in se bodo izgubili. Prevzem ostane le, če ga potrdite ali shranite kot osnutek.
+          Ali res želite zapustiti? Skenirani podatki niso shranjeni in se bodo izgubili. Ostanejo le, če jih shranite z gumbom na dnu strani (prevzem: »Potrdi prevzem« ali »Shrani kot osnutek in zapri«; inventura: »Shrani in zapri«).
         </ConfirmDialog>
       )}
     </div>
