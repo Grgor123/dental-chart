@@ -3935,8 +3935,8 @@ package; everything leaves at the average price; no room transfers.
 
 ### Skladišče — delivery note code (Prevzem iz kode dobavnice)
 
-**Status: built (2026-12-07) — migration 081 run, isolation 4ah passed
-(154/154); not yet tested by Gregor in the app.** Gregor's request: Dentalversender (the only supplier with it so far)
+**Status: built and tested by Gregor with a real Dentalversender delivery
+(2026-12-07) — migrations 081–083 run, isolation 4ah passed (154/154).** Gregor's request: Dentalversender (the only supplier with it so far)
 prints a large DataMatrix on its Lieferschein; one scan should fill the
 receipt.
 
@@ -4641,15 +4641,20 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
 - **Tap an appointment** → bottom panel: Pokliči (`tel:`), Potrjen, Prestavi
   (tap the new time in the grid, confirm; dashed outline marks the old one),
   Odpovej (confirm). The usual change / cancellation emails go out.
-- **Skeniraj tab** (step 2, feature list row 104, built 2026-12-02 — not yet
-  tried on a real phone): `MobileScan.tsx`, five jobs, each reusing the
-  computer's rules; big camera button + a field for a typed / pasted code or
-  a Bluetooth scanner (`scan/parts.tsx`). `CameraScanner` gained `continuous`
-  (box after box, same code ignored for 2.5 s, vibrates, last result under
-  the picture).
+- **Skeniraj tab** (step 2, feature list row 104, built 2026-12-02 … 04,
+  tested by Gregor on his phone): `MobileScan.tsx`, five jobs, each reusing
+  the computer's rules; big camera button + a field for a typed / pasted code
+  or a Bluetooth scanner (`scan/parts.tsx`).
+  - **Camera** (`CameraScanner`): full screen, the main back camera, zoom 2×
+    with a slider, "Luč", tap to focus; Chrome's own BarcodeDetector
+    ("sistemski bralnik" — reads HIBC DataMatrix at once) with ZXing as the
+    fallback. `continuous` mode: box after box, a code held in view counts
+    once (again only after 1.5 s out of the picture), vibrates, last result
+    under the picture.
   - **Poglej artikel** (`LookupMode`): name, codes, this package's LOT /
     expiry, stock (by LOT, or per warehouse — `loadArticleBalances()`), where
-    it's open, FEFO and below-minimum warnings. Changes nothing.
+    it's open, FEFO and below-minimum warnings. Changes nothing. An unknown
+    code shows what it contains + "Dodaj artikel".
   - **Odpri paket** (`OpenMode`): ordinacija chosen once, then StockPanel's
     opening rules (`openScannedPackage`, `PendingScanCard`); list of what's
     open there.
@@ -4657,11 +4662,17 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
     appointments first or search, teeth typed ("36 37"), then the patient
     record's own `MaterialsPanel` (new `renderScan` prop) on the patient's
     open visit (`useOpenVisit` — same visit as the chart).
-  - **Prevzem** (`ReceiptMode`): issuer / warehouse / optional supplier,
-    continuous scanning into a DRAFT receipt (ReceiptEditor's rules: LOT /
-    expiry / SN kept, same again = +1, last-purchase price), unknown code →
-    existing article (another producer) or a new one; autosaved; continue a
-    draft. Prices, invoice and posting on the computer.
+  - **Prevzem** (`ReceiptMode`, Gregor: finish the whole job on the phone):
+    issuer / warehouse / supplier (required; a new one with full details,
+    "Dopolni podatke" — `SupplierPicker` / `SupplierForm`), invoice no. and
+    date, delivery note no.; continuous scanning (ReceiptEditor's rules: LOT /
+    expiry / SN kept, same again = +1); rows per article + LOT with − / +;
+    price prefilled from the last purchase price and editable (0 € warned);
+    unknown code → existing article (another producer) or a new one; the
+    supplier's delivery note code fills the receipt (see "Skladišče —
+    delivery note code"). Autosaved; "Shrani kot osnutek in zapri" or
+    **"Potrdi prevzem"** (summary, posts it, then the "Prevzeto" list); a
+    draft can be continued on the phone or the computer.
   - **Inventura** (`CountMode`): start or continue the count in progress,
     blind; quantity articles +1 per scan or typed, packages found by LOT / SN;
     autosaved (`saveCountDraft`); confirming on the computer. The same draft
@@ -6741,7 +6752,12 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-03, evening (SMS replies confirmed — SMS Gateway for
+*Last updated: 2026-12-08 (Prevzem from the supplier's delivery note code —
+migrations 081–083, tested with a real Dentalversender delivery; phone
+scanner and phone Prevzem documented as tested — see "Skladišče — delivery
+note code" and "Phone version for staff".)*
+
+*Previous entry: 2026-12-03, evening (SMS replies confirmed — SMS Gateway for
 Android set up on the business phone, a patient's reply arrives in
 Sporočila, other SMS are dropped. See "Hand-written messages and replies".)*
 
