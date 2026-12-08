@@ -5841,6 +5841,25 @@ confirmed after the deploy):
   fetch is still possible (narrow; would need IP pinning).
 - `send.ts`: To / Reply-To without line breaks; `.ics` ORGANIZER CN quoted.
 
+**Round 5** (calendar, booking in the app, working hours; 10 fixes; app only,
+no migration / deploy). **Not yet tested by Gregor** (feature list row 117,
+sheet "To test"):
+
+- `scheduleAppointment` (Frame 5 "Prestavi") writes `service` / `notes` only
+  when sent — it set `notes = null` on every reschedule.
+- Week / Month / search use the LOCAL date (`toDateInputValue`, `toDateIso`),
+  never `startsAt.slice(0, 10)` (UTC).
+- `useAppointmentsForRange` ignores stale responses (request counter).
+- `useNextFreeSlot`: "Nedodeljen" checks the other unassigned appointments; a
+  failed lookup suggests nothing.
+- `useWorkingHours.saveWeekly`: flag → new rows → delete old; any failure undoes
+  the earlier steps. `saveDay` and `usePracticeHours.saveWeekly` undo the new
+  rows if deleting the old ones fails.
+- Calendar search: every typed word in any order; upcoming first, then latest
+  past (max 50).
+- `TimeGrid`: an end at/after midnight = 24:00 (`endMinutesOn`); GMT label from
+  the browser's offset.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6884,7 +6903,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, night (code review: 4 rounds, 38 fixes, migrations 084–087; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, night (code review: 5 rounds, 48 fixes, migrations 084–087; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone

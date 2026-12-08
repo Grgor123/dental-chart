@@ -51,7 +51,7 @@ export function MonthOverview({ monthDateIso, appointments, onDayClick, resolveE
 
   const appointmentsByDay = new Map<string, AppointmentWithPatient[]>();
   for (const appt of appointments) {
-    const dayIso = appt.startsAt.slice(0, 10);
+    const dayIso = toDateIso(new Date(appt.startsAt)); // local date, not UTC (code review 2026-12-08)
     const list = appointmentsByDay.get(dayIso) ?? [];
     list.push(appt);
     appointmentsByDay.set(dayIso, list);

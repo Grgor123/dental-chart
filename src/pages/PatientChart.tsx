@@ -687,7 +687,8 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
       {
         startsAt,
         endsAt,
-        service: appointmentService.trim() || undefined,
+        // '' clears the service (the field is shown and editable here).
+        service: appointmentService.trim(),
         status: appointmentStatus,
         therapistId: appointmentTherapistId || null,
         requestConfirmation: appointmentRequestConfirmation,

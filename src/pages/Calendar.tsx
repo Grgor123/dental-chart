@@ -322,7 +322,7 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
     setView('day');
   }
   function handleSearchSelect(appt: AppointmentWithPatient) {
-    setDateIso(appt.startsAt.slice(0, 10));
+    setDateIso(toDateInputValue(appt.startsAt)); // local date, not UTC (code review 2026-12-08)
     setView('day');
     setModalState({ mode: 'edit', appointment: appt });
   }
@@ -413,7 +413,7 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
     key: d,
     label: <WeekColumnHeader dateIso={d} isToday={d === today} />,
     dateIso: d,
-    events: weekData.appointments.filter((a) => a.startsAt.slice(0, 10) === d && isTherapistVisible(a.therapistId)),
+    events: weekData.appointments.filter((a) => toDateInputValue(a.startsAt) === d && isTherapistVisible(a.therapistId)),
     // With one therapist shown alone, Week view shades their hours too.
     ...(therapistFilter.kind === 'only' ? columnHours(therapistFilter.id, d) : clinicHours(d)),
   }));

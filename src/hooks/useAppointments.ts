@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { findNextFreeSlot, listFreeSlots, type BusyInterval, type FreeDay } from '../lib/nextFreeSlot';
 import type { PracticeSchedule, Schedule } from '../lib/workingHours';
@@ -110,13 +110,17 @@ export function useUpcomingAppointments(patientId: string) {
       // at all, since it has no therapist picker of its own — if this
       // unconditionally wrote `null`, every reschedule from Frame 5 would
       // silently clear a therapist assigned via the calendar grid.
+      // service and notes are sparse too: only written when the caller sends
+      // them (an empty string clears). Frame 5 has no notes field, and writing
+      // `notes: null` on every reschedule deleted e.g. an online booking's
+      // contact details and the patient's note (code review 2026-12-08).
       const columns: Record<string, unknown> = {
         starts_at: fields.startsAt,
         ends_at: fields.endsAt,
-        service: fields.service || null,
         status: fields.status ?? 'scheduled',
-        notes: fields.notes || null,
       };
+      if (fields.service !== undefined) columns.service = fields.service || null;
+      if (fields.notes !== undefined) columns.notes = fields.notes || null;
       if (fields.therapistId !== undefined) columns.therapist_id = fields.therapistId;
       if (fields.requestConfirmation) columns.confirm_requested_at = new Date().toISOString();
       const { data, error: saveError } = appointmentId
@@ -174,19 +178,26 @@ export function useNextFreeSlot(
     const from = new Date(Math.max(Date.now(), new Date(fromIso).getTime()));
     async function run() {
       setLoading(true);
-      let busy: BusyInterval[] = [];
-      if (therapistId) {
-        const until = new Date(from.getTime() + 61 * 86400000).toISOString();
-        const { data } = await supabase
-          .from('appointments')
-          .select('starts_at, ends_at')
-          .eq('therapist_id', therapistId)
-          .not('status', 'in', '(cancelled,no_show)')
-          .gt('ends_at', from.toISOString())
-          .lt('starts_at', until);
-        busy = (data ?? []).map((r) => ({ start: new Date(r.starts_at as string).getTime(), end: new Date(r.ends_at as string).getTime() }));
-      }
+      // The therapist's appointments — or, with none chosen ("Nedodeljen"),
+      // the other unassigned ones, which used to be ignored entirely. A failed
+      // lookup suggests nothing rather than a time that may be taken (code
+      // review 2026-12-08).
+      const until = new Date(from.getTime() + 61 * 86400000).toISOString();
+      let query = supabase
+        .from('appointments')
+        .select('starts_at, ends_at')
+        .not('status', 'in', '(cancelled,no_show)')
+        .gt('ends_at', from.toISOString())
+        .lt('starts_at', until);
+      query = therapistId ? query.eq('therapist_id', therapistId) : query.is('therapist_id', null);
+      const { data, error } = await query;
       if (cancelled) return;
+      if (error) {
+        setSlot(null);
+        setLoading(false);
+        return;
+      }
+      const busy: BusyInterval[] = (data ?? []).map((r) => ({ start: new Date(r.starts_at as string).getTime(), end: new Date(r.ends_at as string).getTime() }));
       setSlot(findNextFreeSlot(from, durationMinutes, busy, schedule, practice, !!therapistId));
       setLoading(false);
     }
@@ -286,8 +297,14 @@ export function useAppointmentsForRange(startIso: string, endIsoExclusive: strin
   const [appointments, setAppointments] = useState<AppointmentWithPatient[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Only the latest request may fill the grid: clicking › twice used to let a
+  // slower answer for the previous week arrive last and overwrite the current
+  // one (code review 2026-12-08).
+  const requestRef = useRef(0);
 
   const reload = useCallback(async () => {
+    const request = ++requestRef.current;
+    const stale = () => request !== requestRef.current;
     setLoading(true);
     const { data, error: fetchError } = await supabase
       .from('appointments')
@@ -295,6 +312,7 @@ export function useAppointmentsForRange(startIso: string, endIsoExclusive: strin
       .gte('starts_at', startIso)
       .lt('starts_at', endIsoExclusive)
       .order('starts_at', { ascending: true });
+    if (stale()) return;
     if (fetchError) {
       setError(fetchError.message);
       setLoading(false);
@@ -320,6 +338,7 @@ export function useAppointmentsForRange(startIso: string, endIsoExclusive: strin
         const since = requestedAt.get(r.appointment_id as string);
         return !since || Date.parse(r.sent_at as string) >= Date.parse(since);
       };
+      if (stale()) return;
       for (const r of mail.data ?? []) if (current(r)) reminded.set(r.appointment_id as string, 'email');
       for (const r of sms.data ?? []) {
         if (current(r) && !['FAILED', 'REJECTED', 'CANCELLED'].includes((r.delivery_status as string | null) ?? '')) {

@@ -80,6 +80,23 @@ function minutesOfDay(iso: string): number {
   return d.getHours() * 60 + d.getMinutes();
 }
 
+/** An appointment's end in minutes of the column's day — 24:00 when it ends
+ *  at or after midnight (it used to read as e.g. 00:30 and draw as 15 min,
+ *  missing overlaps — code review 2026-12-08). */
+function endMinutesOn(iso: string, dateIso: string): number {
+  const d = new Date(iso);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return day > dateIso ? 24 * 60 : d.getHours() * 60 + d.getMinutes();
+}
+
+/** "GMT+01" in winter, "GMT+02" in summer (it was fixed text). */
+function gmtLabel(): string {
+  const offset = -new Date().getTimezoneOffset();
+  const h = Math.floor(Math.abs(offset) / 60);
+  const m = Math.abs(offset) % 60;
+  return `GMT${offset < 0 ? '-' : '+'}${String(h).padStart(2, '0')}${m ? `:${String(m).padStart(2, '0')}` : ''}`;
+}
+
 // Local-getter formatting, not `.toISOString().slice(0, 10)` — the latter
 // round-trips through UTC and would misreport "today" during the local
 // 00:00-02:00 window in Slovenia's UTC+1/+2 timezone. Same fix applied to
@@ -151,7 +168,7 @@ export function TimeGrid({
               className="flex h-14 flex-none items-center justify-center border-b border-[var(--line,#ccd6d4)]"
               style={{ width: 52 }}
             >
-              <span className="text-[9px] text-[var(--muted,#6f7c79)]">GMT+02</span>
+              <span className="text-[9px] text-[var(--muted,#6f7c79)]">{gmtLabel()}</span>
             </div>
             {columns.map((column) => (
               <div
@@ -189,7 +206,7 @@ export function TimeGrid({
 
             {columns.map((column) => {
               const laidOut = layoutOverlappingEvents(
-                column.events.map((a) => ({ id: a.id, startMinutes: minutesOfDay(a.startsAt), endMinutes: minutesOfDay(a.endsAt) }))
+                column.events.map((a) => ({ id: a.id, startMinutes: minutesOfDay(a.startsAt), endMinutes: endMinutesOn(a.endsAt, column.dateIso) }))
               );
               // How much of this column is already in the past — the
               // whole column for an earlier day, everything above the
@@ -256,7 +273,7 @@ export function TimeGrid({
                   {column.events.map((appt) => {
                     const layout = laidOut.find((l) => l.id === appt.id);
                     const startM = Math.max(minutesOfDay(appt.startsAt), GRID_START_HOUR * 60);
-                    const endM = Math.max(minutesOfDay(appt.endsAt), startM + 15);
+                    const endM = Math.max(endMinutesOn(appt.endsAt, column.dateIso), startM + 15);
                     const top = ((startM - GRID_START_HOUR * 60) / 60) * HOUR_HEIGHT;
                     const height = ((endM - startM) / 60) * HOUR_HEIGHT;
                     const columnCount = layout?.columnCount ?? 1;

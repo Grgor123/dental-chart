@@ -94,28 +94,49 @@ export function useWorkingHours() {
     return map;
   }, [rows]);
 
-  /** Replaces a therapist's weekly hours (new rows first, then the old ones
-   *  go — a failed insert never leaves them with none). */
+  /** Replaces a therapist's weekly hours: the "alternating weeks" flag, the
+   *  new rows, then the old rows go. Any step that fails undoes the earlier
+   *  ones, so a therapist is never left with no hours (the flag pointing at
+   *  rows that don't exist) or with old and new hours side by side (code
+   *  review 2026-12-08). */
   async function saveWeekly(therapistId: string, alternatingWeeks: boolean, periods: WeeklyPeriod[]): Promise<{ error?: string }> {
     const oldIds = rows.weekly.filter((r) => r.therapistId === therapistId).map((r) => r.id!);
-    const { error: flagError } = await supabase.from('therapists').update({ alternating_weeks: alternatingWeeks }).eq('id', therapistId);
-    if (flagError) return { error: flagError.message };
-    if (periods.length > 0) {
-      const { error: insertError } = await supabase.from('therapist_hours').insert(
-        periods.map((p) => ({
-          therapist_id: therapistId,
-          week_parity: alternatingWeeks ? p.weekParity : 'all',
-          weekday: p.weekday,
-          start_time: minToTime(p.startMin),
-          end_time: minToTime(p.endMin),
-        }))
-      );
-      if (insertError) {
-        await reload();
-        return { error: insertError.message };
-      }
+    const { data: before } = await supabase.from('therapists').select('alternating_weeks').eq('id', therapistId).maybeSingle();
+    const previousFlag = !!before?.alternating_weeks;
+    const restoreFlag = () =>
+      previousFlag === alternatingWeeks ? Promise.resolve() : supabase.from('therapists').update({ alternating_weeks: previousFlag }).eq('id', therapistId);
+    const fail = async (message: string, newIds: string[] = []) => {
+      if (newIds.length > 0) await supabase.from('therapist_hours').delete().in('id', newIds);
+      await restoreFlag();
+      await reload();
+      return { error: message };
+    };
+
+    if (previousFlag !== alternatingWeeks) {
+      const { error: flagError } = await supabase.from('therapists').update({ alternating_weeks: alternatingWeeks }).eq('id', therapistId);
+      if (flagError) return { error: flagError.message };
     }
-    if (oldIds.length > 0) await supabase.from('therapist_hours').delete().in('id', oldIds);
+    let newIds: string[] = [];
+    if (periods.length > 0) {
+      const { data: inserted, error: insertError } = await supabase
+        .from('therapist_hours')
+        .insert(
+          periods.map((p) => ({
+            therapist_id: therapistId,
+            week_parity: alternatingWeeks ? p.weekParity : 'all',
+            weekday: p.weekday,
+            start_time: minToTime(p.startMin),
+            end_time: minToTime(p.endMin),
+          }))
+        )
+        .select('id');
+      if (insertError) return fail(insertError.message);
+      newIds = (inserted ?? []).map((r) => r.id as string);
+    }
+    if (oldIds.length > 0) {
+      const { error: deleteError } = await supabase.from('therapist_hours').delete().in('id', oldIds);
+      if (deleteError) return fail(deleteError.message, newIds);
+    }
     await reload();
     return {};
   }
@@ -136,7 +157,24 @@ export function useWorkingHours() {
       );
       if (insertError) return { error: insertError.message };
     }
-    if (oldIds.length > 0) await supabase.from('therapist_day_hours').delete().in('id', oldIds);
+    if (oldIds.length > 0) {
+      const { error: deleteError } = await supabase.from('therapist_day_hours').delete().in('id', oldIds);
+      if (deleteError) {
+        // Undo the new periods, so the date doesn't end up with both.
+        if (periods.length > 0) {
+          const { data: fresh } = await supabase
+            .from('therapist_day_hours')
+            .select('id')
+            .eq('therapist_id', therapistId)
+            .eq('date', date)
+            .not('id', 'in', `(${oldIds.join(',')})`);
+          const freshIds = (fresh ?? []).map((r) => r.id as string);
+          if (freshIds.length > 0) await supabase.from('therapist_day_hours').delete().in('id', freshIds);
+        }
+        await reload();
+        return { error: deleteError.message };
+      }
+    }
     await reload();
     return {};
   }

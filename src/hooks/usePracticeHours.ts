@@ -89,13 +89,25 @@ export function usePracticeHours() {
   async function saveWeekly(periods: { weekday: number; startMin: number; endMin: number }[]): Promise<{ error?: string }> {
     if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
     const oldIds = weekly.map((w) => w.id);
+    let newIds: string[] = [];
     if (periods.length > 0) {
-      const { error: insertError } = await supabase.from('practice_hours').insert(
-        periods.map((p) => ({ practice_id: practiceId, weekday: p.weekday, start_time: minToTime(p.startMin), end_time: minToTime(p.endMin) }))
-      );
+      const { data: inserted, error: insertError } = await supabase
+        .from('practice_hours')
+        .insert(periods.map((p) => ({ practice_id: practiceId, weekday: p.weekday, start_time: minToTime(p.startMin), end_time: minToTime(p.endMin) })))
+        .select('id');
       if (insertError) return { error: insertError.message };
+      newIds = (inserted ?? []).map((r) => r.id as string);
     }
-    if (oldIds.length > 0) await supabase.from('practice_hours').delete().in('id', oldIds);
+    if (oldIds.length > 0) {
+      // A failed delete undoes the new rows: never old and new hours side by
+      // side while the page says "shranjeno" (code review 2026-12-08).
+      const { error: deleteError } = await supabase.from('practice_hours').delete().in('id', oldIds);
+      if (deleteError) {
+        if (newIds.length > 0) await supabase.from('practice_hours').delete().in('id', newIds);
+        await reload();
+        return { error: deleteError.message };
+      }
+    }
     await reload();
     return {};
   }
