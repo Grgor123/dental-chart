@@ -4691,8 +4691,13 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
     continued on the phone or the computer.
   - **Inventura** (`CountMode`): start or continue the count in progress,
     blind; quantity articles +1 per scan or typed, packages found by LOT / SN;
-    autosaved (`saveCountDraft`); confirming on the computer. The same draft
-    open on the phone and the computer at once: the last save wins.
+    **not autosaved** — kept by "Shrani in zapri" (`saveCountDraft`), leaving
+    with unsaved counts asks first (same guard as Prevzem); confirming on the
+    computer. **One count at a time per issuer** (Gregor 2026-12-08): the
+    phone hides "Začni inventuro" while one is in progress (the issuer choice
+    sits on top), and `createStockDocument('inventory')` refuses a second one
+    (another device). The same draft open on the phone and the computer at
+    once: the last save wins. Confirmed by Gregor 2026-12-08.
 - **Sporočila tab** (step 3): see "Hand-written messages and replies".
 - **Not done**: dragging existing appointments; push notifications.
 
@@ -6768,7 +6773,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, later (phone Prevzem no longer autosaved, leave warning; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, later (phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone
