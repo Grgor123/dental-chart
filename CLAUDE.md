@@ -3974,7 +3974,14 @@ receipt.
   scanned on the phone and wanted to type the names on the computer. Naming
   one line also adds the other open lines with the same MatNr. The receipt
   can't be confirmed while the list is open. The same note twice on one
-  receipt is refused; a note whose number is already in Št. dobavnice (read
+  receipt is refused; **a note whose number is on another receipt** (draft or
+  posted, same issuer + supplier — `findReceiptsWithDeliveryNote()`) asks
+  "Ne preberi / Vseeno preberi" before adding anything, and a number typed in
+  Št. dobavnice is checked on leaving the field ("Odstrani številko /
+  Pustim", `useDeliveryNoteNumberCheck`) — Gregor 2026-12-08, confirmed on
+  the phone. Dokumenti shows "dob. …" / "rač. …" and the time confirmed (or
+  first saved for a draft); Artikli refuses an EAN / extra code another
+  article has, naming it; a note whose number is already in Št. dobavnice (read
   before 082) skips lines already on the receipt; a note from another
   supplier than the chosen one is refused. **LOT / expiry / SN from the note
   are kept on every receipt line, also of an article kept by quantity**
@@ -4650,7 +4657,12 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
     ("sistemski bralnik" — reads HIBC DataMatrix at once) with ZXing as the
     fallback. `continuous` mode: box after box, a code held in view counts
     once (again only after 1.5 s out of the picture), vibrates, last result
-    under the picture.
+    under the picture. Bogus 1D reads are dropped (2026-12-08: ITF "seen" in
+    Dekaseptol's DataMatrix gave "To ni koda UDI ali EAN") — ITF only as a
+    valid ITF-14, EAN / UPC with a valid check digit, and a 2D code in the
+    picture wins; a leading FNC1 (GS) in a UDI is stripped (`normalizeScan`).
+    **An installed app keeps its old version while it stays open** — swipe it
+    away and reopen after a release.
   - **Poglej artikel** (`LookupMode`): name, codes, this package's LOT /
     expiry, stock (by LOT, or per warehouse — `loadArticleBalances()`), where
     it's open, FEFO and below-minimum warnings. Changes nothing. An unknown
@@ -4670,9 +4682,13 @@ added value — SMS/email links cover them); competitor Flerp dent has both.
     price prefilled from the last purchase price and editable (0 € warned);
     unknown code → existing article (another producer) or a new one; the
     supplier's delivery note code fills the receipt (see "Skladišče —
-    delivery note code"). Autosaved; "Shrani kot osnutek in zapri" or
-    **"Potrdi prevzem"** (summary, posts it, then the "Prevzeto" list); a
-    draft can be continued on the phone or the computer.
+    delivery note code"). **Not autosaved** (Gregor 2026-12-08: an abandoned
+    scan left drafts in Dokumenti) — kept only by "Shrani kot osnutek in
+    zapri" or **"Potrdi prevzem"** (summary, posts it, then the "Prevzeto"
+    list); back, another tab or closing the page with unsaved scans asks
+    first (MobileApp provides `AppNavContext`'s leave guard). Articles and
+    supplier numbers made while scanning are saved at once. A draft can be
+    continued on the phone or the computer.
   - **Inventura** (`CountMode`): start or continue the count in progress,
     blind; quantity articles +1 per scan or typed, packages found by LOT / SN;
     autosaved (`saveCountDraft`); confirming on the computer. The same draft
@@ -6752,7 +6768,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08 (Prevzem from the supplier's delivery note code —
+*Last updated: 2026-12-08, later (phone Prevzem no longer autosaved, leave warning; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+
+*Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone
 scanner and phone Prevzem documented as tested — see "Skladišče — delivery
 note code" and "Phone version for staff".)*
