@@ -36,7 +36,7 @@ import { CameraScanner } from '../materials/CameraScanner';
 import { usePracticeContext } from '../../contexts/PracticeContext';
 import { useAppNav } from '../../contexts/AppNavContext';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { DeliveryNoteCard, deliveryNoteProblem, useDeliveryNoteReader } from './DeliveryNoteReader';
+import { DeliveryNoteCard, deliveryNoteProblem, TypedNumberWarning, useDeliveryNoteNumberCheck, useDeliveryNoteReader } from './DeliveryNoteReader';
 import type { DeliveryNoteLine } from '../../lib/deliveryNoteCode';
 import { FIELD_INPUT, Notice, PRIMARY_BUTTON, SECONDARY_BUTTON } from './parts';
 
@@ -340,6 +340,7 @@ export function ReceiptEditor({
 
   const deliveryNote = useDeliveryNoteReader({
     practiceId,
+    documentId,
     issuerId: issuer.id,
     articlesHook,
     suppliersHook,
@@ -359,6 +360,8 @@ export function ReceiptEditor({
     notify: (text, tone) => setMessage({ text, error: tone === 'error' }),
     mdrEnabled,
   });
+
+  const numberCheck = useDeliveryNoteNumberCheck({ issuerId: issuer.id, supplierId: header?.supplierId ?? null, documentId });
 
   function handleCode(text: string): boolean {
     if (deliveryNote.handle(text)) return true;
@@ -680,6 +683,7 @@ export function ReceiptEditor({
             <input
               value={header.deliveryNoteNumber}
               onChange={(e) => patchHeader({ deliveryNoteNumber: e.target.value })}
+              onBlur={(e) => void numberCheck.check(e.target.value)}
               placeholder="npr. R-3133/2026"
               className={FIELD_INPUT}
             />
@@ -726,6 +730,14 @@ export function ReceiptEditor({
           )}
         </label>
       </div>
+      {editable && (
+        <TypedNumberWarning
+          check={numberCheck}
+          onRemove={() => patchHeader({ deliveryNoteNumber: numberCheck.withoutDuplicates(header.deliveryNoteNumber) })}
+          primaryClass={PRIMARY_BUTTON}
+          secondaryClass={SECONDARY_BUTTON}
+        />
+      )}
 
       {/* Lines */}
       <div className="overflow-x-auto">

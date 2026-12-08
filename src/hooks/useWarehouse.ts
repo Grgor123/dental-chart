@@ -616,6 +616,47 @@ export async function loadSupplierArticleCodes(supplierId: string): Promise<{ co
   return { codes: new Map(((data ?? []) as Row[]).map((r) => [r.supplier_code as string, r.article_id as string])) };
 }
 
+/** A receipt that already carries a delivery note number. */
+export interface ReceiptWithDeliveryNote {
+  id: string;
+  number: string | null;
+  status: 'draft' | 'posted';
+  docDate: string;
+}
+
+/** The issuer's other receipts (drafts and posted, not cancelled) from this
+ *  supplier whose "Št. dobavnice" contains this delivery note number —
+ *  scanning the same note twice would book its goods twice (Gregor 2026-12-08). */
+export async function findReceiptsWithDeliveryNote(
+  issuerId: string,
+  /** null = from any supplier (a number typed before the supplier is chosen). */
+  supplierId: string | null,
+  deliveryNote: string,
+  excludeId: string | null,
+): Promise<{ receipts: ReceiptWithDeliveryNote[]; error?: string }> {
+  const needle = deliveryNote.trim();
+  if (!needle) return { receipts: [] };
+  const query = supabase
+    .from('stock_documents')
+    .select('id, number, status, doc_date, delivery_note_number')
+    .eq('issuer_id', issuerId)
+    .eq('kind', 'receipt')
+    .neq('status', 'cancelled')
+    .ilike('delivery_note_number', `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+  const { data, error } = await (supplierId ? query.eq('supplier_id', supplierId) : query);
+  if (error) return { receipts: [], error: error.message };
+  return {
+    receipts: ((data ?? []) as Row[])
+      .filter((r) => r.id !== excludeId && String(r.delivery_note_number ?? '').split(/[,\s]+/).includes(needle))
+      .map((r) => ({
+        id: r.id as string,
+        number: (r.number as string | null) ?? null,
+        status: r.status as 'draft' | 'posted',
+        docDate: r.doc_date as string,
+      })),
+  };
+}
+
 export interface SupplierArticleCode {
   id: string;
   supplierId: string;

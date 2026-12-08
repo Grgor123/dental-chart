@@ -22,6 +22,8 @@ import {
   formatQty,
   scanCodeOf,
   loadSupplierArticleCodes,
+  findReceiptsWithDeliveryNote,
+  type ReceiptWithDeliveryNote,
   saveSupplierArticleCode,
   type Article,
   type useArticles,
@@ -58,6 +60,9 @@ const EMPTY: DeliveryNoteScanState = { done: [], pending: null };
 
 export interface DeliveryNoteContext {
   practiceId: string | null;
+  /** This receipt's document (null while not saved) — left out of the
+   *  "already received" check. */
+  documentId: string | null;
   issuerId: string;
   articlesHook: ReturnType<typeof useArticles>;
   suppliersHook: ReturnType<typeof useSuppliers>;
@@ -118,6 +123,11 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
   const [scan, setScan] = useState<DeliveryNoteScanState>(initial ?? EMPTY);
   const scanRef = useRef(scan);
   const [busy, setBusy] = useState(false);
+  /** A note already on another receipt — waiting for "Vseeno preberi" (not
+   *  saved with the draft: it is answered right away). */
+  const [duplicate, setDuplicate] = useState<{ note: DeliveryNote; supplierId: string; receipts: ReceiptWithDeliveryNote[] } | null>(null);
+  const duplicateRef = useRef(duplicate);
+  duplicateRef.current = duplicate;
   /** The line whose box is being scanned with the camera. */
   const [scanTarget, setScanTarget] = useState<string | null>(null);
 
@@ -141,6 +151,10 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
     const part = parseDeliveryNoteCode(text);
     if (!part) {
       c.notify('Kode dobavnice ni mogoče prebrati — poskusite znova.', 'error');
+      return true;
+    }
+    if (duplicateRef.current) {
+      c.notify('Najprej odgovorite, ali naj ponovno prebrano dobavnico vseeno preberem (spodaj).', 'warn');
       return true;
     }
     if (scanRef.current.done.includes(part.id)) {
@@ -200,7 +214,7 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
     await apply(pending.note, supplierId);
   }
 
-  async function apply(note: DeliveryNote, supplierId: string) {
+  async function apply(note: DeliveryNote, supplierId: string, force = false) {
     const c = ctx.current;
     const open = scanRef.current.pending;
     if (open?.kind === 'article' && open.supplierId !== supplierId) {
@@ -208,6 +222,22 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
       return;
     }
     setBusy(true);
+    // Safety fuse (Gregor 2026-12-08): the same note on another receipt would
+    // book its goods twice — ask first.
+    if (!force && note.deliveryNote) {
+      const found = await findReceiptsWithDeliveryNote(c.issuerId, supplierId, note.deliveryNote, c.documentId);
+      if (found.error) {
+        setBusy(false);
+        c.notify(found.error, 'error');
+        return;
+      }
+      if (found.receipts.length) {
+        setBusy(false);
+        setDuplicate({ note, supplierId, receipts: found.receipts });
+        c.notify(`Pozor: dobavnica ${note.deliveryNote} je že na drugem prevzemu — preverite spodaj.`, 'error');
+        return;
+      }
+    }
     if (c.supplierId !== supplierId) c.setSupplierId(supplierId);
     if (note.deliveryNote) {
       const current = c.deliveryNoteNumber.trim();
@@ -386,12 +416,24 @@ export function useDeliveryNoteReader(context: DeliveryNoteContext, initial?: De
     }
   }
 
+  /** "Vseeno preberi" (true) or "Ne preberi" (false) for a note already received. */
+  function answerDuplicate(read: boolean) {
+    const d = duplicateRef.current;
+    setDuplicate(null);
+    duplicateRef.current = null;
+    if (!d) return;
+    if (read) void apply(d.note, d.supplierId, true);
+    else ctx.current.notify(`Dobavnica ${d.note.deliveryNote} ni prebrana.`, 'ok');
+  }
+
   const pending = scan.pending;
   const openCount = pending?.kind === 'article' ? pending.lines.length : pending ? 1 : 0;
   return {
     handle,
     restore,
     pending,
+    duplicate,
+    answerDuplicate,
     openCount,
     busy,
     chooseSupplier,
@@ -412,6 +454,7 @@ export type DeliveryNoteReader = ReturnType<typeof useDeliveryNoteReader>;
 
 /** Why a receipt can't be confirmed yet, if the delivery note isn't finished. */
 export function deliveryNoteProblem(reader: DeliveryNoteReader): string | null {
+  if (reader.duplicate) return 'Odgovorite, ali naj ponovno prebrano dobavnico vseeno preberem (spodaj).';
   if (reader.pending?.kind === 'supplier') return 'Izberite dobavitelja prebrane dobavnice (spodaj).';
   if (reader.openCount) return `${reader.openCount} ${reader.openCount === 1 ? 'artikel' : 'artiklov'} z dobavnice še ni poimenovanih — dodajte ali preskočite jih.`;
   return null;
@@ -449,6 +492,33 @@ export function DeliveryNoteCard({
 } & CardClasses) {
   const pending = reader.pending;
   const [supplierId, setSupplierId] = useState('');
+  const duplicate = reader.duplicate;
+  if (duplicate) {
+    return (
+      <div className="flex flex-col gap-2 rounded-xl border-2 border-[#c0392b] bg-[#fdf0ee] p-3">
+        <div className="text-sm font-semibold text-[#9b2c20]">⚠ Dobavnica {duplicate.note.deliveryNote} je že prevzeta</div>
+        <ul className="list-disc pl-5 text-xs text-[var(--ink,#1c2624)]">
+          {duplicate.receipts.map((r) => (
+            <li key={r.id}>
+              {r.status === 'posted' ? `potrjen prevzem ${r.number ?? ''}` : 'osnutek prevzema'} z dne {dateSl(r.docDate)}
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs text-[var(--ink-soft,#45524f)]">
+          Če jo preberete še enkrat, bo blago na zalogi dvakrat. Preberite jo le, če gre res za novo dostavo z isto številko
+          {duplicate.receipts.some((r) => r.status === 'draft') ? ' ali če boste osnutek izbrisali' : ''}.
+        </p>
+        <div className="flex gap-2">
+          <button type="button" onClick={() => reader.answerDuplicate(false)} className={`${classes.primaryClass} flex-1`}>
+            Ne preberi
+          </button>
+          <button type="button" onClick={() => reader.answerDuplicate(true)} className={classes.secondaryClass}>
+            Vseeno preberi
+          </button>
+        </div>
+      </div>
+    );
+  }
   if (!pending) return null;
 
   const frame = 'flex flex-col gap-2 rounded-xl border-2 border-[#e0a100] bg-[#fffaf0] p-3';
@@ -677,5 +747,97 @@ function PendingLineRow({ line, reader, articles, inputClass, primaryClass, seco
       )}
       {error && <p className="text-sm text-[var(--danger,#b3261e)]">{error}</p>}
     </li>
+  );
+}
+
+/** A delivery note number typed by hand that is already on another receipt
+ *  (Gregor 2026-12-08: same safety fuse as for a scanned note) — checked when
+ *  the user leaves the "Št. dobavnice" field. */
+export interface TypedNumberDuplicate {
+  number: string;
+  receipts: ReceiptWithDeliveryNote[];
+}
+
+export function useDeliveryNoteNumberCheck(context: { issuerId: string; supplierId: string | null; documentId: string | null }) {
+  const ctx = useRef(context);
+  ctx.current = context;
+  const [duplicates, setDuplicates] = useState<TypedNumberDuplicate[]>([]);
+  /** The field's value last checked — leaving it unchanged doesn't ask again. */
+  const lastChecked = useRef<string | null>(null);
+  const run = useRef(0);
+
+  async function check(value: string) {
+    const trimmed = value.trim();
+    const key = `${ctx.current.supplierId ?? ''}|${trimmed}`;
+    if (key === lastChecked.current) return;
+    lastChecked.current = key;
+    const numbers = [...new Set(trimmed.split(/[,\s]+/).filter(Boolean))];
+    const id = ++run.current;
+    const found: TypedNumberDuplicate[] = [];
+    for (const number of numbers) {
+      const c = ctx.current;
+      const r = await findReceiptsWithDeliveryNote(c.issuerId, c.supplierId, number, c.documentId);
+      if (r.receipts.length) found.push({ number, receipts: r.receipts });
+    }
+    if (id === run.current) setDuplicates(found);
+  }
+
+  return {
+    check,
+    duplicates,
+    dismiss: () => setDuplicates([]),
+    /** The field's value without the duplicate numbers. */
+    withoutDuplicates: (value: string) => {
+      const drop = new Set(duplicates.map((d) => d.number));
+      const kept = value.split(/[,\s]+/).filter((n) => n && !drop.has(n)).join(', ');
+      lastChecked.current = `${ctx.current.supplierId ?? ''}|${kept}`;
+      setDuplicates([]);
+      return kept;
+    },
+  };
+}
+
+export type DeliveryNoteNumberCheck = ReturnType<typeof useDeliveryNoteNumberCheck>;
+
+/** The red warning under "Št. dobavnice" for a number already received. */
+export function TypedNumberWarning({
+  check,
+  onRemove,
+  primaryClass,
+  secondaryClass,
+}: {
+  check: DeliveryNoteNumberCheck;
+  /** "Odstrani številko": clear the duplicate numbers from the field. */
+  onRemove: () => void;
+  primaryClass: string;
+  secondaryClass: string;
+}) {
+  if (!check.duplicates.length) return null;
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border-2 border-[#c0392b] bg-[#fdf0ee] p-3">
+      {check.duplicates.map((d) => (
+        <div key={d.number}>
+          <div className="text-sm font-semibold text-[#9b2c20]">⚠ Dobavnica {d.number} je že prevzeta</div>
+          <ul className="list-disc pl-5 text-xs text-[var(--ink,#1c2624)]">
+            {d.receipts.map((r) => (
+              <li key={r.id}>
+                {r.status === 'posted' ? `potrjen prevzem ${r.number ?? ''}` : 'osnutek prevzema'} z dne {dateSl(r.docDate)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      <p className="text-xs text-[var(--ink-soft,#45524f)]">
+        Preverite, da istega blaga ne prevzemate dvakrat. Številko pustite le, če gre res za novo dostavo z isto številko.
+      </p>
+      <div className="flex gap-2">
+        <button type="button" onClick={onRemove} className={`${primaryClass} flex-1`}>
+          Odstrani številko
+        </button>
+        <button type="button" onClick={check.dismiss} className={secondaryClass}>
+          Pustim
+        </button>
+      </div>
+    </div>
   );
 }

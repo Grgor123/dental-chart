@@ -239,6 +239,46 @@ export function DocumentsTab({ issuer }: { issuer: Issuer }) {
   );
 }
 
+/** "8. 12. 2026" + Ljubljana date / time of a timestamp. */
+function ljubljanaParts(iso: string): { date: string; time: string } {
+  const parts = new Intl.DateTimeFormat('sl-SI', {
+    timeZone: 'Europe/Ljubljana',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(iso));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+  return { date: `${get('year')}-${get('month')}-${get('day')}`, time: `${get('hour')}:${get('minute')}` };
+}
+
+/** The document's date and the time it was saved — confirmed (posted_at), or
+ *  first saved for a draft (created_at). A save on another day than the
+ *  document's date shows that day too (Gregor 2026-12-08). */
+function DocumentDate({ doc }: { doc: StockDocument }) {
+  const savedAt = doc.postedAt ?? doc.createdAt;
+  if (!savedAt) return <>{dateSl(doc.docDate)}</>;
+  const saved = ljubljanaParts(savedAt);
+  const title = `${doc.postedAt ? 'Potrjeno' : 'Shranjeno'} ${dateSl(saved.date)} ob ${saved.time}`;
+  if (saved.date === doc.docDate) {
+    return (
+      <span title={title}>
+        {dateSl(doc.docDate)} <span className="text-[var(--muted,#6f7c79)]">{saved.time}</span>
+      </span>
+    );
+  }
+  return (
+    <span title={title}>
+      {dateSl(doc.docDate)}
+      <div className="text-xs text-[var(--muted,#6f7c79)]">
+        {doc.postedAt ? 'potrjeno' : 'shranjeno'} {dateSl(saved.date)} {saved.time}
+      </div>
+    </span>
+  );
+}
+
 function DocumentRow({
   doc,
   warehouse,
@@ -258,9 +298,24 @@ function DocumentRow({
         {cancelled && <span className="ml-1.5 text-xs no-underline">(storniran)</span>}
       </td>
       <td className="py-1.5 pr-3">{DOCUMENT_KIND_LABELS[doc.kind]}</td>
-      <td className="py-1.5 pr-3 whitespace-nowrap">{dateSl(doc.docDate)}</td>
+      <td className="py-1.5 pr-3 whitespace-nowrap">
+        <DocumentDate doc={doc} />
+      </td>
       <td className="py-1.5 pr-3">{doc.supplierName ?? roomName ?? (doc.reason ? WRITEOFF_REASON_LABELS[doc.reason] : '')}</td>
-      <td className="py-1.5 pr-3">{doc.supplierDocNumber ?? ''}</td>
+      <td className="py-1.5 pr-3">
+        {doc.deliveryNoteNumber && (
+          <div>
+            <span className="text-xs text-[var(--muted,#6f7c79)] no-underline">dob. </span>
+            {doc.deliveryNoteNumber}
+          </div>
+        )}
+        {doc.supplierDocNumber && (
+          <div>
+            <span className="text-xs text-[var(--muted,#6f7c79)] no-underline">rač. </span>
+            {doc.supplierDocNumber}
+          </div>
+        )}
+      </td>
       {warehouse !== null && <td className="py-1.5 pr-3">{warehouse}</td>}
       <td className="py-1.5 pr-3 text-right tabular-nums">{doc.totalNet != null ? formatNumber(doc.totalNet) : ''}</td>
       <td className="py-1.5 pr-3 text-right tabular-nums">

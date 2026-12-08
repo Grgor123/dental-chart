@@ -30,7 +30,7 @@ import {
 import { isExpired } from '../../../hooks/useMaterials';
 import { issuerLabel, type Issuer } from '../../../hooks/useIssuers';
 import { usePracticeContext } from '../../../contexts/PracticeContext';
-import { DeliveryNoteCard, deliveryNoteProblem, useDeliveryNoteReader } from '../../warehouse/DeliveryNoteReader';
+import { DeliveryNoteCard, deliveryNoteProblem, TypedNumberWarning, useDeliveryNoteNumberCheck, useDeliveryNoteReader } from '../../warehouse/DeliveryNoteReader';
 import type { DeliveryNoteLine } from '../../../lib/deliveryNoteCode';
 import { ConfirmDialog } from '../../ui/ConfirmDialog';
 import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButton, secondaryButton, type Message } from './parts';
@@ -403,6 +403,7 @@ function ReceiptSession({
 
   const deliveryNote = useDeliveryNoteReader({
     practiceId,
+    documentId,
     issuerId: issuer.id,
     articlesHook,
     suppliersHook,
@@ -434,6 +435,8 @@ function ReceiptSession({
     notify: (text, tone) => setMessage({ text, tone }),
     mdrEnabled,
   }, initial.header.deliveryNoteScan);
+
+  const numberCheck = useDeliveryNoteNumberCheck({ issuerId: issuer.id, supplierId: header.supplierId, documentId });
 
   function handleScan(text: string) {
     setMessage(null);
@@ -557,15 +560,27 @@ function ReceiptSession({
               setHeader((h) => ({ ...h, deliveryNoteNumber: e.target.value }));
               setDirty(true);
             }}
+            onBlur={(e) => void numberCheck.check(e.target.value)}
             className={mobileInput}
           />
         </label>
+        <TypedNumberWarning
+          check={numberCheck}
+          onRemove={() => {
+            const kept = numberCheck.withoutDuplicates(headerRef.current.deliveryNoteNumber);
+            headerRef.current = { ...headerRef.current, deliveryNoteNumber: kept };
+            setHeader((h) => ({ ...h, deliveryNoteNumber: kept }));
+            setDirty(true);
+          }}
+          primaryClass={primaryButton}
+          secondaryClass={secondaryButton}
+        />
       </Card>
       <ScanControls
         onScan={handleScan}
         continuous
-        closeCamera={!!newArticle || deliveryNote.pending?.kind === 'supplier' || !!deliveryNote.scanTarget}
-        disabled={!!newArticle || deliveryNote.pending?.kind === 'supplier'}
+        closeCamera={!!newArticle || deliveryNote.pending?.kind === 'supplier' || !!deliveryNote.duplicate || !!deliveryNote.scanTarget}
+        disabled={!!newArticle || deliveryNote.pending?.kind === 'supplier' || !!deliveryNote.duplicate}
         label="Skeniraj škatle ali kodo dobavnice"
         status={<MessageCard message={message} />}
       />

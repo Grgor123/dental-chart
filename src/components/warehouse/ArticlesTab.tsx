@@ -20,6 +20,8 @@ import {
   useArticles,
   type Article,
   type ArticleFields,
+  articleKeys,
+  codeKey,
 } from '../../hooks/useWarehouse';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { ArticleImportDialog } from './ArticleImportDialog';
@@ -73,6 +75,20 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
     };
   }, []);
 
+  const [eanWarning, setEanWarning] = useState<string | null>(null);
+
+  /** Which article already has this code (EAN, extra code, UDI) — the same
+   *  code on two articles is refused (Gregor 2026-12-08: say so clearly). */
+  function codeTaken(text: string, exceptId: string | null): string | null {
+    const cleaned = text.replace(/\s/g, '');
+    if (!cleaned) return null;
+    const key = codeKey(cleaned);
+    const owner = hook.articles.find((a) => a.id !== exceptId && (a.ean === cleaned || (!!key && articleKeys(a).includes(key))));
+    if (!owner) return null;
+    const where = owner.archived ? ' (arhiviran)' : owner.issuerId !== issuer.id ? ' pri drugem izdajatelju' : '';
+    return `Koda ${cleaned} že pripada artiklu »${owner.name}«${where}. Ista koda ne more biti na dveh artiklih — preverite, ali je to isti artikel.`;
+  }
+
   const mine = useMemo(() => hook.articles.filter((a) => a.issuerId === issuer.id), [hook.articles, issuer.id]);
   const q = filter.trim().toLowerCase();
   const shown = mine.filter(
@@ -123,6 +139,11 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
       setMessage(null);
       return;
     }
+    const taken = ean ? codeTaken(ean, null) : null;
+    if (taken) {
+      setEanWarning(taken);
+      return;
+    }
     setRestorable(null);
     const r = await hook.create(issuer.id, {
       sku: draft.sku,
@@ -142,6 +163,7 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
         consumable: draft.consumable,
         vatRate: draft.vatRate,
       });
+      setEanWarning(null);
       setMessage({ text: `✓ Dodan artikel ${r.article?.name}.`, error: false });
     }
   }
@@ -201,6 +223,11 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
       className="!py-0 text-xs"
       onCommit={async (t) => {
         if (!t.trim()) return;
+        const taken = codeTaken(t, a.id);
+        if (taken) {
+          setMessage({ text: `⚠ ${taken}`, error: true });
+          return { error: taken };
+        }
         const r = await addArticleCode(practiceId, a.id, t);
         if (r.error) {
           setMessage({ text: r.error, error: true });
@@ -308,7 +335,15 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
         </label>
         <label className="flex flex-col gap-1 text-xs text-[var(--ink-soft,#45524f)]">
           EAN
-          <input value={draft.ean} onChange={(e) => setDraft({ ...draft, ean: e.target.value })} className={`${FIELD_INPUT} w-36`} />
+          <input
+            value={draft.ean}
+            onChange={(e) => {
+              setDraft({ ...draft, ean: e.target.value });
+              setEanWarning(null);
+            }}
+            onBlur={(e) => setEanWarning(codeTaken(e.target.value, null))}
+            className={`${FIELD_INPUT} w-36 ${eanWarning ? '!border-[#c0392b]' : ''}`}
+          />
         </label>
         <label className="flex flex-col gap-1 text-xs text-[var(--ink-soft,#45524f)]">
           Prodajna cena z DDV
@@ -347,6 +382,9 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
         Material s kodo UDI dodate najlažje tako, da ga skenirate pri prevzemu — artikel se ustvari sam. Izberete, ali se vodi po paketih (LOT,
         rok uporabe, MDR) ali po količini (rokavice, robčki …, porabo vnesete v Zaloga → Odpiši).
       </p>
+      {eanWarning && !restorable && (
+        <div className="rounded border-2 border-[#c0392b] bg-[#fdf0ee] px-3 py-2 text-sm text-[#9b2c20]">⚠ {eanWarning}</div>
+      )}
       {restorable && (
         <div className="flex flex-wrap items-center gap-2 rounded border border-[#d99a00] bg-[#fff6e0] px-3 py-2 text-sm text-[#7a4f00]">
           <span>
@@ -454,7 +492,14 @@ export function ArticlesTab({ issuer }: { issuer: Issuer }) {
                       </>
                     ) : (
                       <>
-                        <CommitInput value={a.ean ?? ''} ariaLabel="EAN" placeholder="EAN" className="!pb-0" onCommit={(t) => save(a.id, { ean: t.replace(/\s/g, '') })} />
+                        <CommitInput value={a.ean ?? ''} ariaLabel="EAN" placeholder="EAN" className="!pb-0" onCommit={(t) => {
+                            const taken = codeTaken(t, a.id);
+                            if (taken) {
+                              setMessage({ text: `⚠ ${taken}`, error: true });
+                              return Promise.resolve({ error: taken });
+                            }
+                            return save(a.id, { ean: t.replace(/\s/g, '') });
+                          }} />
                         {/* A HIBC / GS1 code the article got when scanned at a receipt (migration 072) — shown
                             like the extra codes, no separate field (Gregor); "+ dodatna koda" below adds any code. */}
                         {a.scanCode && (
