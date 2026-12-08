@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`086_public_function_fixes.sql` — all confirmed run (016–019 are the
+`087_email_retry.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -633,10 +633,10 @@ and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 software helper, see "X-ray software helper"; 078–079 hand-written messages
 and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
-delivery note code, see "Skladišče — delivery note code"; 084–086 the code-review
+delivery note code, see "Skladišče — delivery note code"; 084–087 the code-review
 fixes, see "Code review 2026-12-08"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(086 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(087 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5818,6 +5818,29 @@ fixes; migration 086 run; 9 functions deployed and answering):
 - Pages `docs/marketing-consent.html` and `docs/sms-consent.html` show the new
   `unsubscribed` / `outdated` states.
 
+**Round 4** (automatic sending — email / SMS jobs, bounces, webhooks; 10
+fixes; migration 087 run; 23 functions deployed; a real delivery report
+confirmed after the deploy):
+
+- `ses-bounce-webhook` now needs a valid AWS SNS signature AND our topic
+  (`SES_BOUNCE_TOPIC_ARN`, default
+  `arn:aws:sns:eu-central-1:374313599169:ses-bounce-complaint-notifications` —
+  **a new project sets this secret**); subscription URLs only on
+  `sns.<region>.amazonaws.com`. Shared check: `_shared/sns.ts` (also used by
+  `ses-inbound-email`).
+- Bounce / complaint opt out only the patient(s) on that email's `email_log`
+  rows, not every patient with the address in every practice; a Transient
+  bounce no longer sets `bounced`.
+- A failed appointment email is retried by later runs, max 3
+  (`sendAppointmentEmail`); 087 leaves failed rows out of the unique index.
+- SMS reminder row written BEFORE sending (deleted if Lertify refuses) — no
+  repeat every 15 minutes if logging failed.
+- Recall pages its queries (PostgREST returns max 1000 rows; no long `.in()`).
+- `deliver-webhooks`: hex / NAT64 internal IPv6 forms caught, unresolvable host
+  refused, the last (24 h) retry used. DNS rebinding between the check and
+  fetch is still possible (narrow; would need IP pinning).
+- `send.ts`: To / Reply-To without line breaks; `.ics` ORGANIZER CN quoted.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6861,7 +6884,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, night (code review: 8 + 10 + 10 fixes, migrations 084–086; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, night (code review: 4 rounds, 38 fixes, migrations 084–087; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone

@@ -73,6 +73,11 @@ function isAscii(text: string): boolean {
   return true;
 }
 
+/** A header value with every line break / control character removed. */
+function singleHeaderLine(text: string): string {
+  return text.replace(/[\r\n\u0000-\u001f\u007f]+/g, '').trim();
+}
+
 // RFC 2047 encoded-word — only needed for headers containing non-ASCII
 // (Slovene č/š/ž show up in practice names and subjects).
 function encodeHeaderValue(text: string): string {
@@ -98,11 +103,16 @@ export interface SendEmailInput {
 export async function sendEmail(input: SendEmailInput): Promise<{ messageId: string | null }> {
   const boundary = `----=_Part_${crypto.randomUUID()}`;
   const fromHeader = `${encodeHeaderValue(input.sender.fromDisplayName)} <${input.sender.fromAddress}>`;
+  // Addresses come from patient records and settings: never a line break in a
+  // header (code review 2026-12-08).
+  const to = singleHeaderLine(input.to);
+  const replyTo = input.replyTo ? singleHeaderLine(input.replyTo) : '';
+  if (!to) throw new Error('No recipient address.');
 
   const headers = [
     `From: ${fromHeader}`,
-    `To: ${input.to}`,
-    ...(input.replyTo ? [`Reply-To: ${input.replyTo}`] : []),
+    `To: ${to}`,
+    ...(replyTo ? [`Reply-To: ${replyTo}`] : []),
     `Subject: ${encodeHeaderValue(input.subject)}`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
@@ -146,7 +156,7 @@ export async function sendEmail(input: SendEmailInput): Promise<{ messageId: str
   const result = await sesClient.send(
     new SendEmailCommand({
       FromEmailAddress: input.sender.fromAddress,
-      Destination: { ToAddresses: [input.to] },
+      Destination: { ToAddresses: [to] },
       Content: { Raw: { Data: rawBytes } },
     })
   );

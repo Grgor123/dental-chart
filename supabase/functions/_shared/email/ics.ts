@@ -73,7 +73,10 @@ export function buildIcsEvent(input: IcsEventInput): string {
     `SUMMARY:${escapeIcsText(input.summary)}`,
     ...(input.location ? [`LOCATION:${escapeIcsText(input.location)}`] : []),
     ...(input.description ? [`DESCRIPTION:${escapeIcsText(input.description)}`] : []),
-    `ORGANIZER;CN=${escapeIcsText(input.organizerName)}:mailto:${input.organizerEmail}`,
+    // A parameter value is quoted, not backslash-escaped (RFC 5545 3.2):
+    // "Zobozdravstvo Goslar, d.o.o." showed a stray backslash (code review
+    // 2026-12-08). Quotes and line breaks can't appear inside it.
+    `ORGANIZER;CN="${input.organizerName.replace(/["\r\n]/g, '')}":mailto:${input.organizerEmail.replace(/[\r\n]/g, '')}`,
     `STATUS:${method === 'CANCEL' ? 'CANCELLED' : 'CONFIRMED'}`,
     `SEQUENCE:${input.sequence ?? 0}`,
     'END:VEVENT',

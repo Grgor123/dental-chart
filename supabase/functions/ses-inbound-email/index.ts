@@ -21,12 +21,11 @@
 //
 // Deploy: supabase functions deploy ses-inbound-email --no-verify-jwt
 import { createClient } from 'npm:@supabase/supabase-js@2';
-// @deno-types="npm:@types/node-forge@1.3.11"
-import forge from 'npm:node-forge@1.3.1';
 import PostalMime from 'npm:postal-mime@2';
 import { DeleteObjectCommand, GetObjectCommand, S3Client } from 'npm:@aws-sdk/client-s3@3';
 import { resolveSenderIdentity, sendEmail } from '../_shared/email/send.ts';
 import { renderPlainEmail } from '../_shared/email/templates.ts';
+import { isSnsUrl, verifySns, type SnsEnvelope } from '../_shared/sns.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -40,53 +39,6 @@ const s3 = new S3Client({
 });
 
 const MAX_BODY = 5000;
-
-interface SnsEnvelope {
-  Type: string;
-  MessageId: string;
-  TopicArn: string;
-  Subject?: string;
-  Message: string;
-  Timestamp: string;
-  SignatureVersion: string;
-  Signature: string;
-  SigningCertURL: string;
-  SubscribeURL?: string;
-  Token?: string;
-}
-
-// ---------------------------------------------------------------- SNS signature
-
-const certCache = new Map<string, forge.pki.Certificate>();
-
-async function verifySns(m: SnsEnvelope): Promise<boolean> {
-  let certUrl: URL;
-  try {
-    certUrl = new URL(m.SigningCertURL);
-  } catch {
-    return false;
-  }
-  if (certUrl.protocol !== 'https:' || !/^sns\.[a-z0-9-]+\.amazonaws\.com$/.test(certUrl.hostname)) return false;
-  let cert = certCache.get(certUrl.href);
-  if (!cert) {
-    const res = await fetch(certUrl.href);
-    if (!res.ok) return false;
-    cert = forge.pki.certificateFromPem(await res.text());
-    certCache.set(certUrl.href, cert);
-  }
-  const fields =
-    m.Type === 'Notification'
-      ? ['Message', 'MessageId', ...(m.Subject != null ? ['Subject'] : []), 'Timestamp', 'TopicArn', 'Type']
-      : ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'];
-  const canonical = fields.map((f) => `${f}\n${(m as unknown as Record<string, string>)[f]}\n`).join('');
-  const md = m.SignatureVersion === '2' ? forge.md.sha256.create() : forge.md.sha1.create();
-  md.update(canonical, 'utf8');
-  try {
-    return (cert.publicKey as forge.pki.rsa.PublicKey).verify(md.digest().bytes(), forge.util.decode64(m.Signature));
-  } catch {
-    return false;
-  }
-}
 
 // ---------------------------------------------------------------- Reply text
 
@@ -277,8 +229,7 @@ Deno.serve(async (req) => {
   if (!(await verifySns(envelope))) return new Response('Bad signature', { status: 403 });
 
   if (envelope.Type === 'SubscriptionConfirmation' && envelope.SubscribeURL) {
-    const url = new URL(envelope.SubscribeURL);
-    if (/^sns\.[a-z0-9-]+\.amazonaws\.com$/.test(url.hostname)) await fetch(url.href);
+    if (isSnsUrl(envelope.SubscribeURL)) await fetch(envelope.SubscribeURL);
     return new Response('Subscribed', { status: 200 });
   }
   if (envelope.Type !== 'Notification') return new Response('OK', { status: 200 });

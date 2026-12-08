@@ -78,6 +78,9 @@ export async function loadAllOverrides(supabase: SupabaseClient, key: TemplateKe
   return byPractice;
 }
 
+/** A failed email is tried again on later runs, at most this many times. */
+const MAX_FAILED_ATTEMPTS = 3;
+
 export async function sendAppointmentEmail(
   supabase: SupabaseClient,
   params: { appointmentId: string; templateKey: TemplateKey; force?: boolean }
@@ -93,14 +96,19 @@ export async function sendAppointmentEmail(
   // `force`: the reminder asked for by hand ("Pošlji e-pošto in SMS za
   // potrditev termina", migration 055) goes out even if one was sent before —
   // the reminder may now appear several times per appointment.
+  // A FAILED attempt doesn't count as sent: the hourly jobs try it again
+  // (a short SES outage used to lose the email for good — code review
+  // 2026-12-08; the unique index skips failed rows since migration 087),
+  // up to MAX_FAILED_ATTEMPTS times so a hopeless address isn't retried forever.
   if (templateKey !== 'appointment_rescheduled' && !params.force) {
     const { data: existing } = await supabase
       .from('email_log')
-      .select('id')
+      .select('status')
       .eq('appointment_id', appointmentId)
-      .eq('email_type', templateKey)
-      .limit(1);
-    if (existing && existing.length > 0) return { status: 'skipped', reason: 'already sent' };
+      .eq('email_type', templateKey);
+    const rows = (existing ?? []) as { status: string }[];
+    if (rows.some((r) => r.status !== 'failed')) return { status: 'skipped', reason: 'already sent' };
+    if (rows.length >= MAX_FAILED_ATTEMPTS) return { status: 'skipped', reason: 'failed too often' };
   }
 
   const { data, error } = await supabase.from('appointments').select(APPOINTMENT_SELECT).eq('id', appointmentId).single();

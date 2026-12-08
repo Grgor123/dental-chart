@@ -89,6 +89,26 @@ async function sendSms(appt: AppointmentJoin): Promise<boolean> {
   // a single, cheaper SMS segment.
   const message = `Zobozdravstvo Goslar: opomnik na termin ${time}. Ali pridete? ${link}`;
 
+  // The reminder row is written FIRST: it is what tells the next run (every
+  // 15 minutes) that this SMS went out. Written after sending, a failed
+  // write meant the same paid SMS again every 15 minutes (code review
+  // 2026-12-08). It is removed again only if Lertify refuses the SMS.
+  const reminder = { appointment_id: appt.id, patient_phone: patient.phone, confirm_token: token };
+  // message_text (migration 030) is the SMS as sent, shown in the patient's
+  // Sporočila tab; without that column the row is still written.
+  let { data: row, error: insertError } = await supabase
+    .from('appointment_reminders')
+    .insert({ ...reminder, message_text: message })
+    .select('id')
+    .single();
+  if (insertError && (insertError.code === '42703' || insertError.code === 'PGRST204')) {
+    ({ data: row, error: insertError } = await supabase.from('appointment_reminders').insert(reminder).select('id').single());
+  }
+  if (insertError || !row) {
+    console.error(`Failed to record reminder for appointment ${appt.id} — not sending:`, insertError?.message);
+    return false;
+  }
+
   const lertifyRes = await fetch('https://api.lertify.app/v1/sms/messages', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apiKey: LERTIFY_API_KEY },
@@ -98,27 +118,18 @@ async function sendSms(appt: AppointmentJoin): Promise<boolean> {
       message: { content: message, isUnicode: false },
       deliveryReportUrl: `${SUPABASE_URL}/functions/v1/lertify-delivery-webhook`,
     }),
-  });
-  const lertifyBody: { messages?: { messageId?: string }[] } | null = await lertifyRes.json().catch(() => null);
-  if (!lertifyRes.ok) {
-    console.error(`Lertify send failed for appointment ${appt.id}:`, lertifyRes.status, lertifyBody);
+  }).catch(() => null);
+  const lertifyBody: { messages?: { messageId?: string }[] } | null = lertifyRes ? await lertifyRes.json().catch(() => null) : null;
+  if (!lertifyRes?.ok) {
+    console.error(`Lertify send failed for appointment ${appt.id}:`, lertifyRes?.status, lertifyBody);
+    await supabase.from('appointment_reminders').delete().eq('id', row.id);
     return false;
   }
-
-  const reminder = {
-    appointment_id: appt.id,
-    patient_phone: patient.phone,
-    confirm_token: token,
-    lertify_message_id: lertifyBody?.messages?.[0]?.messageId ?? null,
-  };
-  // message_text (migration 030) is the SMS as sent, shown in the
-  // patient's Sporočila tab. If the column doesn't exist yet, the row —
-  // which the confirm link needs — is still written, without it.
-  let { error: insertError } = await supabase.from('appointment_reminders').insert({ ...reminder, message_text: message });
-  if (insertError && (insertError.code === '42703' || insertError.code === 'PGRST204')) {
-    ({ error: insertError } = await supabase.from('appointment_reminders').insert(reminder));
+  const messageId = lertifyBody?.messages?.[0]?.messageId ?? null;
+  if (messageId) {
+    const { error: idError } = await supabase.from('appointment_reminders').update({ lertify_message_id: messageId }).eq('id', row.id);
+    if (idError) console.error(`Failed to store the Lertify id for appointment ${appt.id}:`, idError.message);
   }
-  if (insertError) console.error(`Failed to record reminder for appointment ${appt.id}:`, insertError.message);
   return true;
 }
 

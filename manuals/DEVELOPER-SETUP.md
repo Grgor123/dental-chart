@@ -70,6 +70,7 @@ by Supabase automatically.
 | `SES_SENDER_ADDRESS` | Shared sending address, e.g. `obvestila@<product domain>` |
 | `REPLY_DOMAIN` | Subdomain receiving patient email replies, e.g. `odgovori.<product domain>` |
 | `SES_INBOUND_TOPIC_ARN` | SNS topic ARN of the inbound-reply rule |
+| `SES_BOUNCE_TOPIC_ARN` | SNS topic ARN of the Bounce / Complaint events — the bounce webhook accepts only this topic (default: the first project's topic, so a new project must set it) |
 | `LERTIFY_API_KEY`, `LERTIFY_SENDER` | SMS sending |
 | `SMS_WEBHOOK_SIGNING_KEY` | Signing key from the SMS Gateway app (Settings → Webhooks) |
 | `SMS_INBOUND_PRACTICE_ID` | The one practice whose patients' SMS replies are kept (one sender number per installation today) |
@@ -114,7 +115,7 @@ against CLAUDE.md when functions are added.
 1. **Sending domain**: verify the product domain in SES (3 DKIM CNAMEs), with
    production access (sandbox removed — account-wide, once).
 2. **Configuration set** (the identity's default) with Bounce + Complaint event
-   publishing → SNS topic → HTTPS subscription to
+   publishing → SNS topic (set its ARN as `SES_BOUNCE_TOPIC_ARN`) → HTTPS subscription to
    `https://<ref>.supabase.co/functions/v1/ses-bounce-webhook` (auto-confirmed).
 3. **Replies**: MX record `odgovori.<product domain>` →
    `10 inbound-smtp.eu-central-1.amazonaws.com` (on that subdomain only);

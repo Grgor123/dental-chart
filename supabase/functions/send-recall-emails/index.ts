@@ -35,6 +35,21 @@ interface CompletedAppointment {
   starts_at: string;
 }
 
+/** Every row of a query, page by page — PostgREST returns at most 1000 rows
+ *  per request, so a busy practice's visits were silently cut off (code
+ *  review 2026-12-08). */
+async function allRows<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>,
+): Promise<{ rows: T[]; error: { message: string } | null }> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await page(from, from + 999);
+    if (error) return { rows, error };
+    rows.push(...((data ?? []) as T[]));
+    if (!data || data.length < 1000) return { rows, error: null };
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.headers.get('Authorization') !== `Bearer ${SERVICE_ROLE_KEY}`) {
     return new Response('Unauthorized', { status: 401 });
@@ -57,38 +72,48 @@ Deno.serve(async (req) => {
     // Every completed visit from the window start to now — including the
     // ones more recent than the recent cutoff, so a patient who has visited
     // since is correctly seen as NOT due (their latest visit is too recent).
-    const { data: completed, error } = await supabase
-      .from('appointments')
-      .select('id, patient_id, starts_at')
-      .eq('practice_id', practice.id)
-      .eq('status', 'completed')
-      .gte('starts_at', oldCutoff)
-      .lte('starts_at', new Date().toISOString());
+    const { rows: completed, error } = await allRows<CompletedAppointment>((from, to) =>
+      supabase
+        .from('appointments')
+        .select('id, patient_id, starts_at')
+        .eq('practice_id', practice.id)
+        .eq('status', 'completed')
+        .gte('starts_at', oldCutoff)
+        .lte('starts_at', new Date().toISOString())
+        .order('id')
+        .range(from, to),
+    );
     if (error) {
       console.error(`Recall query failed for practice ${practice.id}:`, error.message);
       continue;
     }
 
     const lastByPatient = new Map<string, CompletedAppointment>();
-    for (const appointment of (completed ?? []) as CompletedAppointment[]) {
+    for (const appointment of completed) {
       const current = lastByPatient.get(appointment.patient_id);
       if (!current || appointment.starts_at > current.starts_at) lastByPatient.set(appointment.patient_id, appointment);
     }
     const due = [...lastByPatient.values()].filter((a) => a.starts_at <= recentCutoff);
     if (due.length === 0) continue;
 
-    const { data: upcoming, error: upcomingError } = await supabase
-      .from('appointments')
-      .select('patient_id')
-      .eq('practice_id', practice.id)
-      .in('patient_id', due.map((a) => a.patient_id))
-      .gt('starts_at', new Date().toISOString())
-      .not('status', 'in', '(cancelled)');
+    // Every upcoming appointment of the practice, not an .in() over the due
+    // patients — a few hundred ids made the URL too long and the query failed
+    // every day (code review 2026-12-08).
+    const { rows: upcoming, error: upcomingError } = await allRows<{ patient_id: string }>((from, to) =>
+      supabase
+        .from('appointments')
+        .select('patient_id')
+        .eq('practice_id', practice.id)
+        .gt('starts_at', new Date().toISOString())
+        .not('status', 'in', '(cancelled)')
+        .order('id')
+        .range(from, to),
+    );
     if (upcomingError) {
       console.error(`Recall upcoming-appointments query failed for practice ${practice.id}:`, upcomingError.message);
       continue;
     }
-    const hasUpcoming = new Set((upcoming ?? []).map((row) => row.patient_id as string));
+    const hasUpcoming = new Set(upcoming.map((row) => row.patient_id));
 
     for (const appointment of due) {
       if (hasUpcoming.has(appointment.patient_id)) continue;

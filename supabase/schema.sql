@@ -9107,3 +9107,14 @@ $$;
 revoke all on function public.image_link_count(uuid, integer, integer) from public, anon, authenticated;
 grant execute on function public.image_link_count(uuid, integer, integer) to service_role;
 
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/087_email_retry.sql.
+-- ---------------------------------------------------------------------------
+drop index if exists public.email_log_appointment_id_email_type_idx;
+create unique index email_log_appointment_id_email_type_idx
+  on public.email_log(appointment_id, email_type)
+  where appointment_id is not null
+    and email_type not in ('appointment_rescheduled', 'appointment_reminder')
+    and status <> 'failed';
+

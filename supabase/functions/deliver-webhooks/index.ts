@@ -87,6 +87,15 @@ function isPrivateIp(ip: string): boolean {
     if (v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe80')) return true;
     const mapped = v6.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
     if (mapped) return isPrivateIp(mapped[1]);
+    // The same in hex ("::ffff:7f00:1" = 127.0.0.1) and NAT64 (64:ff9b::/96),
+    // which carries an IPv4 address in its last 32 bits (code review 2026-12-08).
+    const hex = v6.match(/^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hex) {
+      const hi = parseInt(hex[1], 16);
+      const lo = parseInt(hex[2], 16);
+      return isPrivateIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+    if (v6.startsWith('::ffff:') || v6.startsWith('64:ff9b:')) return true;
   }
   return false;
 }
@@ -110,9 +119,15 @@ async function checkTarget(rawUrl: string): Promise<string | null> {
       try {
         addresses.push(...(await Deno.resolveDns(host, type)));
       } catch {
-        // no record of this type (or DNS unavailable) — fetch decides
+        // no record of this type
       }
     }
+    // No address found = not checked: refused, rather than letting fetch
+    // resolve it on its own (code review 2026-12-08). This runs right before
+    // every POST, so a name that later points inside is caught on the next
+    // send; between this lookup and fetch's own a DNS-rebinding host could
+    // still switch — a narrow window that only pinning the IP would close.
+    if (addresses.length === 0) return 'Naslova ni mogoče razrešiti.';
     if (addresses.some(isPrivateIp)) return 'Naslov kaže na notranje omrežje.';
   }
   return null;
@@ -255,7 +270,9 @@ async function processQueue(service: SupabaseClient): Promise<{ processed: numbe
     const attempts = d.attempts + 1;
     if (result.ok) {
       await finish({ status: 'delivered', attempts, payload, response_status: result.status, last_error: null, delivered_at: new Date().toISOString() });
-    } else if (attempts >= BACKOFF_MINUTES.length) {
+    } else if (attempts > BACKOFF_MINUTES.length) {
+      // Every wait in BACKOFF_MINUTES is used, the 24-hour one last — it used
+      // to give up one attempt early (code review 2026-12-08).
       await finish({ status: 'failed', attempts, payload, response_status: result.status, last_error: result.error });
     } else {
       const next = new Date(Date.now() + BACKOFF_MINUTES[attempts - 1] * 60_000).toISOString();
