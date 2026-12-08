@@ -71,6 +71,11 @@ export function useFurs() {
   // Every issuer's registered premise (migration 066: one per issuer + code).
   const [premises, setPremises] = useState<FursPremiseRegistration[]>([]);
   const [certificates, setCertificates] = useState<FursCertificate[]>([]);
+  // The server's FURS environment (FURS_ENV). Only a premise registered there
+  // counts — after the switch to production a test premise must not (code
+  // review 2026-12-08). null = unknown (function unreachable): every premise
+  // counts, as before, rather than silently skipping FURS.
+  const [environment, setEnvironment] = useState<'test' | 'production' | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -83,6 +88,9 @@ export function useFurs() {
         : Promise.resolve({ data: null, error: null }),
       supabase.from('furs_premises').select('*').order('registered_at', { ascending: false }),
     ]);
+    const envRes = await supabase.functions.invoke('furs-register-premise', { body: { action: 'environment' } });
+    const env = (envRes.data as { environment?: string } | null)?.environment;
+    setEnvironment(env === 'production' || env === 'test' ? env : null);
     // Fails harmlessly (no certificates listed) until migration 066.
     const certRes = await supabase.from('issuer_furs_certificates').select('issuer_id, subject, tax_number, valid_to, uploaded_at');
     setCertificates(
@@ -170,8 +178,9 @@ export function useFurs() {
 
   /** The issuer's registered premise (null = not registered). */
   const premiseFor = useCallback(
-    (issuerId: string | null | undefined) => premises.find((p) => !issuerId || p.issuerId === issuerId) ?? null,
-    [premises],
+    (issuerId: string | null | undefined) =>
+      premises.find((p) => (!issuerId || p.issuerId === issuerId) && (!environment || p.environment === environment)) ?? null,
+    [premises, environment],
   );
   /** The issuer's uploaded certificate (null = none — the default issuer may use the app-wide one). */
   const certificateFor = useCallback((issuerId: string) => certificates.find((c) => c.issuerId === issuerId) ?? null, [certificates]);
@@ -199,7 +208,7 @@ export function useFurs() {
     premises,
     premiseFor,
     certificateFor,
-    fursActive: premises.length > 0,
+    fursActive: premises.some((p) => !environment || p.environment === environment),
     fursActiveFor,
     loading,
     error,

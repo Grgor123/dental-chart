@@ -65,7 +65,9 @@ export function useOpenVisit(patientId: string) {
       // `date` here is just descriptive (when this visit was first opened)
       // — it no longer plays any role in resolving which visit to reuse,
       // see this hook's own comment above.
-      const today = new Date().toISOString().slice(0, 10);
+      // Ljubljana date — toISOString() is the UTC date, a day early between
+      // 00:00 and 02:00 (code review 2026-12-08).
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Ljubljana' });
       const { data: created, error: createError } = await supabase
         .from('visits')
         .insert({ patient_id: patientId, date: today })

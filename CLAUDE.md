@@ -606,7 +606,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`084_review_fixes.sql` — all confirmed run (016–019 are the
+`085_furs_send_claim.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -633,10 +633,10 @@ and one bill → several invoices, see "Izdajatelji"; 068–075 Skladišče, see
 software helper, see "X-ray software helper"; 078–079 hand-written messages
 and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
-delivery note code, see "Skladišče — delivery note code"; 084 the code-review
+delivery note code, see "Skladišče — delivery note code"; 084–085 the code-review
 fixes, see "Code review 2026-12-08"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(084 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(085 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5771,6 +5771,30 @@ commits found 8 issues; all fixed:
 **Deploy** (after 084): `ses-inbound-email`, `sms-inbound`, `imaging-device`
 (all `--no-verify-jwt`).
 
+**Round 2** (patient record, chart saving, invoices, FURS — 10 fixes;
+migration 085 run; `fiscalize-invoice`, `furs-register-premise`,
+`send-invoice-email` deployed). **Not yet tested by Gregor: chart fixes 1, 2,
+4 and a test cash invoice** (feature list row 114, sheet "To test"):
+
+- `useVisit` load sorts the rows by the visit's `created_at` itself (an
+  `.order(…, { foreignTable })` only orders inside the embed).
+- `flush()` also checks teeth from the last saved snapshot, so removing a
+  tooth's only mark writes an empty row.
+- The 30-minute safety net uses `closeVisitIfUsed()` (closes only a visit with
+  tooth_records) and then `startNewVisit()`; an empty visit stays open.
+- Leaving (back, menu, sign-out) with a failed save shows "Sprememb na karti ni
+  bilo mogoče shraniti …" (Vseeno zapusti) instead of closing the visit.
+- Visit date and "today's appointment" on a new invoice in Ljubljana time.
+- `useFurs` asks `furs-register-premise` `{action:'environment'}` for
+  `FURS_ENV` and counts only premises of that environment (unknown → all, as
+  before).
+- `fiscalize-invoice`: a pending invoice whose premise isn't registered in this
+  environment → failed with the reason; retries oldest first; one sender per
+  invoice via `claim_invoice_furs()` / `invoices.furs_sending_until` (085,
+  released by `record_invoice_furs`, skipped by the audit log); an invoice
+  without issuer uses the default issuer.
+- `send-invoice-email` logs a failed send on every invoice of a split bill.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6814,7 +6838,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, night (code review: 8 fixes, migration 084; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, night (code review: 8 + 10 fixes, migrations 084–085; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone

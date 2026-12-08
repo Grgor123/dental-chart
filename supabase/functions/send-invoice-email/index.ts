@@ -186,17 +186,21 @@ Deno.serve(async (req) => {
     } catch (sendError) {
       const errorMessage = sendError instanceof Error ? sendError.message : String(sendError);
       console.error(`Invoice email to ${to} failed:`, sendError);
-      await logEmail(service, {
-        patientId: invoice.patient_id,
-        invoiceId: invoice.id,
-        emailType: 'invoice',
-        recipientEmail: to,
-        subject,
-        bodyHtml: html,
-        status: 'failed',
-        senderDomain: sender.fromDomain,
-        errorMessage,
-      });
+      // On every invoice of the email, like a successful send — each shows
+      // the failed attempt (code review 2026-12-08).
+      for (const loggedId of [invoice.id as string, ...extras.map((e) => e.invoiceId)]) {
+        await logEmail(service, {
+          patientId: invoice.patient_id,
+          invoiceId: loggedId,
+          emailType: 'invoice',
+          recipientEmail: to,
+          subject,
+          bodyHtml: html,
+          status: 'failed',
+          senderDomain: sender.fromDomain,
+          errorMessage,
+        });
+      }
       results.push({ to, status: 'failed', error: errorMessage });
     }
   }

@@ -40,6 +40,9 @@ Deno.serve(async (req) => {
   const asUser = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { global: { headers: { Authorization: authHeader } } });
   const { data: userData } = await asUser.auth.getUser();
   const body = await req.json().catch(() => ({}));
+  // {action:'environment'}: which FURS environment invoices go to, so the app
+  // counts only premises registered there (code review 2026-12-08).
+  if (body.action === 'environment') return json({ environment: FURS_ENV });
   // The issuer (RLS: only the caller's practice); no id = the default issuer.
   let issuerQuery = asUser.from('issuers').select('id, practice_id, premise_code');
   issuerQuery = typeof body.issuerId === 'string' ? issuerQuery.eq('id', body.issuerId) : issuerQuery.eq('is_default', true);

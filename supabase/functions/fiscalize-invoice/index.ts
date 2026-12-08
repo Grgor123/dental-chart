@@ -86,19 +86,46 @@ async function processInvoice(service: SupabaseClient, inv: InvoiceRow): Promise
   // FURS is on for an issuer once its premise is registered in this
   // environment (migration 065: premises belong to an issuer — two issuers of
   // one practice may both use "P1", and each has its own tax number).
+  // An invoice from before issuers (065) belongs to the practice's default
+  // issuer — without that, two issuers sharing "P1" matched two premises and
+  // the invoice was skipped (code review 2026-12-08).
+  let issuerId = inv.issuer_id;
+  if (!issuerId) {
+    const { data: def } = await service.from('issuers').select('id').eq('practice_id', inv.practice_id).eq('is_default', true).maybeSingle();
+    issuerId = (def?.id as string | undefined) ?? null;
+  }
   let premiseQuery = service
     .from('furs_premises')
     .select('premise_code')
     .eq('practice_id', inv.practice_id)
     .eq('premise_code', inv.premise_code)
     .eq('environment', FURS_ENV);
-  if (inv.issuer_id) premiseQuery = premiseQuery.eq('issuer_id', inv.issuer_id);
-  const { data: premise } = await premiseQuery.maybeSingle();
-  if (!premise) return { status: 'skipped', reason: 'premise_not_registered' };
+  if (issuerId) premiseQuery = premiseQuery.eq('issuer_id', issuerId);
+  const { data: premise } = await premiseQuery.limit(1).maybeSingle();
+  if (!premise) {
+    // A pending invoice whose premise isn't registered in this environment
+    // (e.g. issued on the test environment before the switch to production)
+    // can never be confirmed here: mark it failed instead of retrying it every
+    // 10 minutes forever and crowding out newer ones (code review 2026-12-08).
+    if (inv.furs_status === 'pending') {
+      await record(service, inv.id, {
+        status: 'failed',
+        error: `Poslovni prostor ${inv.premise_code} ni prijavljen v okolju FURS »${FURS_ENV === 'production' ? 'produkcija' : 'test'}«.`,
+      });
+    }
+    return { status: 'skipped', reason: 'premise_not_registered' };
+  }
+
+  // One sender at a time (migration 085): the browser right after issuing and
+  // the retry job could otherwise both send it, and FURS would register it
+  // twice. The claim ends with the answer, or runs out after 3 minutes.
+  const { data: claimed, error: claimError } = await service.rpc('claim_invoice_furs', { p_invoice_id: inv.id, p_seconds: 180 });
+  if (claimError) console.error(`claim_invoice_furs failed for ${inv.id}:`, claimError.message);
+  else if (!claimed) return { status: 'pending', error: 'Račun se že pošilja na FURS — počakajte trenutek.' };
 
   // The issuer's own certificate (migration 066); the default issuer may
   // still use the app-wide one.
-  const creds = await issuerCredentials(service, inv.issuer_id);
+  const creds = await issuerCredentials(service, issuerId);
   if (!creds) {
     const error = 'Izdajatelj nima naloženega digitalnega potrdila FURS (Nastavitve → Izdajatelji → Davčno potrjevanje).';
     await record(service, inv.id, { status: 'failed', error });
@@ -185,7 +212,15 @@ Deno.serve(async (req) => {
 
   // Cron: retry everything still waiting.
   if (authHeader === `Bearer ${SERVICE_ROLE_KEY}` && body?.retryPending) {
-    const { data, error } = await service.from('invoices').select(INVOICE_COLUMNS).eq('furs_status', 'pending').limit(50);
+    // Oldest first; an invoice another sender is working on right now is left
+    // for the next run (migration 085).
+    const { data, error } = await service
+      .from('invoices')
+      .select(INVOICE_COLUMNS)
+      .eq('furs_status', 'pending')
+      .or(`furs_sending_until.is.null,furs_sending_until.lt.${new Date().toISOString()}`)
+      .order('issued_at', { ascending: true })
+      .limit(50);
     if (error) return json({ error: error.message }, 500);
     const results = [];
     for (const inv of (data ?? []) as InvoiceRow[]) results.push({ id: inv.id, ...(await processInvoice(service, inv)) });

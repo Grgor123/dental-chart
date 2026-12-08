@@ -111,8 +111,7 @@ export function useVisit(patientId: string, visitId: string | null) {
       const { data, error } = await supabase
         .from('tooth_records')
         .select('*, visits!inner(patient_id, created_at)')
-        .eq('visits.patient_id', patientId)
-        .order('created_at', { foreignTable: 'visits', ascending: true });
+        .eq('visits.patient_id', patientId);
       if (cancelled) return;
       if (error) {
         setLoadError(error.message);
@@ -133,7 +132,16 @@ export function useVisit(patientId: string, visitId: string | null) {
       // visit, later iterations simply overwrite earlier ones below — so
       // whatever's left once the loop finishes is each tooth's LATEST row,
       // with no extra bookkeeping needed to track "latest so far" by hand.
-      for (const row of data ?? []) {
+      // Sorted here, by the visit's own creation time: an `.order(…,
+      // { foreignTable: 'visits' })` only orders INSIDE the embedded visit,
+      // not these rows, so the "latest wins" loop ran over them in whatever
+      // order the database returned (code review 2026-12-08).
+      const rows = [...(data ?? [])].sort((a, b) => {
+        const va = (a.visits as { created_at: string }).created_at;
+        const vb = (b.visits as { created_at: string }).created_at;
+        return va === vb ? String(a.created_at).localeCompare(String(b.created_at)) : va.localeCompare(vb);
+      });
+      for (const row of rows) {
         const fdi = row.tooth_id as string;
         if (row.surfaces && Object.keys(row.surfaces).length > 0) nextSurfaces[fdi] = row.surfaces;
         else delete nextSurfaces[fdi];
@@ -225,7 +233,21 @@ export function useVisit(patientId: string, visitId: string | null) {
     // TypeScript from seeing `visitId` as possibly-null in the upsert rows
     // built below.
     if (!loaded || !visitId) return true;
+    const last = lastSavedRef.current;
+    // Teeth in the last save too: a tooth whose only entry was removed (endo
+    // switched off, say) is no longer in the current maps, but must still be
+    // written — empty — or the removal is lost (code review 2026-12-08).
     const allFdis = new Set<string>([
+      ...Object.keys(last.surfacesByFdi),
+      ...Object.keys(last.postByFdi),
+      ...Object.keys(last.endoByFdi),
+      ...Object.keys(last.pocketsBuccalByFdi),
+      ...Object.keys(last.pocketsLingualByFdi),
+      ...Object.keys(last.gumMarginByFdi),
+      ...Object.keys(last.bleedingBuccalByFdi),
+      ...Object.keys(last.bleedingLingualByFdi),
+      ...Object.keys(last.notesByFdi),
+      ...Object.keys(last.bridgeGroupByFdi),
       ...Object.keys(surfacesByFdi),
       ...Object.keys(postByFdi),
       ...Object.keys(endoByFdi),
@@ -237,7 +259,6 @@ export function useVisit(patientId: string, visitId: string | null) {
       ...Object.keys(notesByFdi),
       ...Object.keys(bridgeGroupByFdi),
     ]);
-    const last = lastSavedRef.current;
     const dirtyFdis = [...allFdis].filter(
       (fdi) =>
         surfacesByFdi[fdi] !== last.surfacesByFdi[fdi] ||
@@ -320,6 +341,22 @@ export function useVisit(patientId: string, visitId: string | null) {
     await supabase.from('visits').update({ closed_at: new Date().toISOString() }).eq('id', visitId).is('closed_at', null);
   }, [visitId]);
 
+  /** The inactivity safety net: closes the visit only when something was
+   *  recorded in it (true then — the page must move on to a fresh visit). An
+   *  empty visit stays open, so an idle tab doesn't create a new empty visit
+   *  every 30 minutes (code review 2026-12-08). */
+  const closeVisitIfUsed = useCallback(async (): Promise<boolean> => {
+    if (!visitId) return false;
+    const { count, error } = await supabase.from('tooth_records').select('id', { count: 'exact', head: true }).eq('visit_id', visitId);
+    if (error || !count) return false;
+    const { error: closeError } = await supabase
+      .from('visits')
+      .update({ closed_at: new Date().toISOString() })
+      .eq('id', visitId)
+      .is('closed_at', null);
+    return !closeError;
+  }, [visitId]);
+
   return {
     surfacesByFdi,
     setSurfacesByFdi,
@@ -346,5 +383,6 @@ export function useVisit(patientId: string, visitId: string | null) {
     saveStatus,
     flush,
     closeVisit,
+    closeVisitIfUsed,
   };
 }

@@ -36,6 +36,7 @@ import { outsideHoursMessage, toDateIso } from '../lib/workingHours';
 import { TimeSelect } from '../components/ui/TimeSelect';
 import { usePatients, type PatientListItem } from '../hooks/usePatients';
 import { isBookable, useTherapists } from '../hooks/useTherapists';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { usePatientConsentStatus } from '../hooks/usePatientConsentStatus';
 import { useHealthQuestionnaire } from '../hooks/useHealthQuestionnaire';
 import { formatMessageTime, usePatientMessages, type MessageChannel, type MessageTone, type PatientMessage } from '../hooks/usePatientMessages';
@@ -332,6 +333,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     saveStatus,
     flush,
     closeVisit,
+    closeVisitIfUsed,
   } = useVisit(patientId, visitId);
   // Nothing entered on the chart yet (no saved or pending entries) — the
   // "Zobovje: Stalno / Mlečno" choice is offered only then.
@@ -1056,8 +1058,12 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
   useEffect(() => {
     const timer = setTimeout(
       async () => {
-        await flush();
-        await closeVisit();
+        // A closed visit is never written to again, so once the safety net
+        // closes it the page moves on to a fresh visit — later edits land
+        // there, not in the closed one (code review 2026-12-08). An empty
+        // visit is left open (see closeVisitIfUsed).
+        if (!(await flush())) return;
+        if (await closeVisitIfUsed()) startNewVisit();
       },
       30 * 60 * 1000
     );
@@ -1074,13 +1080,24 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     notesByFdi,
     bridgeGroupByFdi,
     flush,
-    closeVisit,
+    closeVisitIfUsed,
+    startNewVisit,
   ]);
 
-  async function handleBackClick() {
-    await flush();
+  // Leaving the patient (back, menu, sign-out) saves first; if that fails
+  // (no connection) the page stays and asks, instead of dropping the unsaved
+  // chart edits and closing the visit (code review 2026-12-08).
+  const [leaveUnsaved, setLeaveUnsaved] = useState<(() => void) | null>(null);
+  async function leaveChart(then: () => void) {
+    if (!(await flush())) {
+      setLeaveUnsaved(() => then);
+      return;
+    }
     await closeVisit();
-    onBack();
+    then();
+  }
+  function handleBackClick() {
+    void leaveChart(onBack);
   }
   // Leaving for the invoice editor: save the chart first, but keep the visit
   // open — coming back resumes it.
@@ -1095,8 +1112,11 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
       await openInvoice(emptyDraft.id);
       return;
     }
-    const today = new Date().toLocaleDateString('sv-SE');
-    const appointmentId = nextAppointment && nextAppointment.startsAt.slice(0, 10) === today ? nextAppointment.id : null;
+    // Both dates in Ljubljana time: startsAt is a UTC timestamp, so its first
+    // ten characters are the UTC date (code review 2026-12-08).
+    const ljubljanaDate = (d: Date) => d.toLocaleDateString('sv-SE', { timeZone: 'Europe/Ljubljana' });
+    const today = ljubljanaDate(new Date());
+    const appointmentId = nextAppointment && ljubljanaDate(new Date(nextAppointment.startsAt)) === today ? nextAppointment.id : null;
     const result = await createDraft(patientId, appointmentId);
     if (result.error || !result.id) {
       setInvoiceError(result.error ?? 'Računa ni bilo mogoče ustvariti.');
@@ -1104,10 +1124,8 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     }
     await openInvoice(result.id);
   }
-  async function handleSignOutClick() {
-    await flush();
-    await closeVisit();
-    onSignOut();
+  function handleSignOutClick() {
+    void leaveChart(onSignOut);
   }
 
   if (visitLoading || loading) {
@@ -1475,6 +1493,21 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
         activeSubmenu="storitve"
       />
       <style>{PHONE_COMPACT_CSS}</style>
+      {leaveUnsaved && (
+        <ConfirmDialog
+          confirmLabel="Vseeno zapusti"
+          onCancel={() => setLeaveUnsaved(null)}
+          onConfirm={() => {
+            const then = leaveUnsaved;
+            setLeaveUnsaved(null);
+            // The visit stays open: the changes are lost, nothing else.
+            then();
+          }}
+        >
+          Sprememb na karti ni bilo mogoče shraniti (morda ni povezave). Če zapustite pacienta zdaj, se izgubijo. Počakajte, da se povezava
+          vrne, in poskusite znova.
+        </ConfirmDialog>
+      )}
       {openEmail?.text && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setOpenEmail(null)}>
           <div
