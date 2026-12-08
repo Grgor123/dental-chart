@@ -6028,7 +6028,9 @@ asked.
   practice's website in an iframe that resizes itself via `postMessage`), JSON
   API in the public Edge Function `online-booking` (`--no-verify-jwt`). Steps:
   vrsta obiska → podatki (ime, priimek, telefon with a country dropdown, SI
-  default, e-pošta, consent, Turnstile) → free times (day strip + times) →
+  default, e-pošta, consent, Turnstile) → free times (Calendly-style month
+  calendar, free days marked, ‹ › between months with free times; the day's
+  times beside it, below it on a phone — Gregor 2026-12-08, confirmed live) →
   povzetek + note → booked. `?k=<embed key>` picks the practice
   (`online_booking_settings.public_key`), `?p=` the project (`backend.js`).
   **Live only once pushed to main** (GitHub Pages serves main's `docs/`);
@@ -6059,8 +6061,10 @@ asked.
   still refuses online bookings outside clinic hours. Consent is stored per
   booking with its exact wording (`online_booking_consents`).
 - **Protection**: Turnstile on the details step when `TURNSTILE_SITE_KEY` /
-  `TURNSTILE_SECRET_KEY` are set (not yet — Gregor sets them in his terminal
-  and adds `grgor123.github.io` to the widget's hostnames); a signed 30-minute
+  `TURNSTILE_SECRET_KEY` are set (set on the dev project 2026-12-08 — widget
+  "Spletno naročanje" in Gregor's Cloudflare account, hostnames
+  `grgor123.github.io` + `localhost`, Managed; tested; set again on
+  production); a signed 30-minute
   session carries the details to the booking step; per-IP limits (30 slot
   searches, 5 bookings an hour, `online_booking_attempts`, hashed IP, kept a
   day).
@@ -6075,8 +6079,8 @@ asked.
 - **Tenant isolation**: section 4r (settings/embed key, visit types and their
   therapists, consents not writable/readable across practices; rate-limit
   table closed) — passed 2026-11-10 (68/68).
-- **Before Monika's version / production**: push to main (form page live),
-  Turnstile keys, the production project ref in `backend.js`.
+- **Before production**: the Turnstile secrets on the production project, the
+  production project ref in `backend.js`.
 
 **Deploy**: `online-booking --no-verify-jwt`.
 
@@ -6773,7 +6777,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, later (phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-08, evening (online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone
