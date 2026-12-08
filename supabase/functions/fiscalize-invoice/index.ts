@@ -123,82 +123,91 @@ async function processInvoice(service: SupabaseClient, inv: InvoiceRow): Promise
   if (claimError) console.error(`claim_invoice_furs failed for ${inv.id}:`, claimError.message);
   else if (!claimed) return { status: 'pending', error: 'Račun se že pošilja na FURS — počakajte trenutek.' };
 
-  // The issuer's own certificate (migration 066); the default issuer may
-  // still use the app-wide one.
-  const creds = await issuerCredentials(service, issuerId);
-  if (!creds) {
-    const error = 'Izdajatelj nima naloženega digitalnega potrdila FURS (Nastavitve → Izdajatelji → Davčno potrjevanje).';
-    await record(service, inv.id, { status: 'failed', error });
-    return { status: 'failed', error };
-  }
-  const taxNumber = creds.taxNumber;
-  let operator = inv.furs_operator_tax_number;
-  if (!operator && inv.issued_by) {
-    const { data: profile } = await service.from('user_profiles').select('tax_number').eq('user_id', inv.issued_by).maybeSingle();
-    operator = (profile?.tax_number as string | null) ?? null;
-  }
-  if (!operator) {
-    const error = 'Izdajatelj računa nima vpisane davčne številke (Nastavitve → Moj profil).';
-    await record(service, inv.id, { status: 'failed', error });
-    return { status: 'failed', error };
-  }
-
-  let reference: FursInvoiceInput['reference'];
-  if (inv.kind === 'credit_note' && inv.original_invoice_id) {
-    const { data: original } = await service
-      .from('invoices')
-      .select('premise_code, device_code, sequence_number, issued_at')
-      .eq('id', inv.original_invoice_id)
-      .single();
-    if (original) {
-      reference = {
-        premiseId: original.premise_code as string,
-        deviceId: original.device_code as string,
-        sequenceNumber: original.sequence_number as number,
-        issuedAt: new Date(original.issued_at as string),
-      };
-    }
-  }
-
-  const issuedAt = new Date(inv.issued_at);
-  const input: FursInvoiceInput = {
-    taxNumber,
-    issuedAt,
-    premiseId: inv.premise_code,
-    deviceId: inv.device_code,
-    sequenceNumber: inv.sequence_number,
-    total: Number(inv.total_eur),
-    vatRows: (inv.vat_breakdown ?? []).map((r) => ({ rate: Number(r.rate), net: Number(r.net), vat: Number(r.vat), gross: Number(r.gross) })),
-    operatorTaxNumber: Number(operator),
-    // Sent later than at issue time (an earlier attempt failed, or FURS was
-    // never reached) — FURS requires the flag then.
-    subsequentSubmit: inv.furs_attempts > 0 || Date.now() - issuedAt.getTime() > 2 * 60 * 1000,
-    reference,
-    zoi: inv.furs_zoi ?? undefined,
-  };
-
-  // The ZOI and QR value go onto the invoice before sending, so the printout
-  // has them even if FURS doesn't answer.
-  const zoi = input.zoi ?? (await computeZoi(input, creds));
-  input.zoi = zoi;
-  const qr = fursQrValue(zoi, taxNumber, issuedAt);
-  if (!inv.furs_zoi) await record(service, inv.id, { status: 'pending', zoi, qr, operator });
-
+  // Anything that throws between claiming and recording (credentials, ZOI, the
+  // credit note's reference) gives the claim back, instead of locking the
+  // invoice for 3 minutes behind "se že pošilja" (code review 2026-12-08).
   try {
-    const result = await fiscalizeInvoice(input, creds);
-    if (result.ok && result.eor) {
-      await record(service, inv.id, { status: 'confirmed', eor: result.eor, error: null });
-      return { status: 'confirmed', eor: result.eor, zoi };
+
+    // The issuer's own certificate (migration 066); the default issuer may
+    // still use the app-wide one.
+    const creds = await issuerCredentials(service, issuerId);
+    if (!creds) {
+      const error = 'Izdajatelj nima naloženega digitalnega potrdila FURS (Nastavitve → Izdajatelji → Davčno potrjevanje).';
+      await record(service, inv.id, { status: 'failed', error });
+      return { status: 'failed', error };
     }
-    const error = [result.errorCode, result.errorMessage].filter(Boolean).join(': ') || 'FURS ni potrdil računa.';
-    // An HTTP-level failure (no JWS answer) is worth retrying; a FURS error code isn't.
-    const status = result.errorCode ? 'failed' : 'pending';
-    await record(service, inv.id, { status, error });
-    return { status, zoi, error };
-  } catch (sendError) {
-    const error = `FURS ni dosegljiv: ${sendError instanceof Error ? sendError.message : String(sendError)}`;
-    await record(service, inv.id, { status: 'pending', error });
-    return { status: 'pending', zoi, error };
+    const taxNumber = creds.taxNumber;
+    let operator = inv.furs_operator_tax_number;
+    if (!operator && inv.issued_by) {
+      const { data: profile } = await service.from('user_profiles').select('tax_number').eq('user_id', inv.issued_by).maybeSingle();
+      operator = (profile?.tax_number as string | null) ?? null;
+    }
+    if (!operator) {
+      const error = 'Izdajatelj računa nima vpisane davčne številke (Nastavitve → Moj profil).';
+      await record(service, inv.id, { status: 'failed', error });
+      return { status: 'failed', error };
+    }
+
+    let reference: FursInvoiceInput['reference'];
+    if (inv.kind === 'credit_note' && inv.original_invoice_id) {
+      const { data: original } = await service
+        .from('invoices')
+        .select('premise_code, device_code, sequence_number, issued_at')
+        .eq('id', inv.original_invoice_id)
+        .single();
+      if (original) {
+        reference = {
+          premiseId: original.premise_code as string,
+          deviceId: original.device_code as string,
+          sequenceNumber: original.sequence_number as number,
+          issuedAt: new Date(original.issued_at as string),
+        };
+      }
+    }
+
+    const issuedAt = new Date(inv.issued_at);
+    const input: FursInvoiceInput = {
+      taxNumber,
+      issuedAt,
+      premiseId: inv.premise_code,
+      deviceId: inv.device_code,
+      sequenceNumber: inv.sequence_number,
+      total: Number(inv.total_eur),
+      vatRows: (inv.vat_breakdown ?? []).map((r) => ({ rate: Number(r.rate), net: Number(r.net), vat: Number(r.vat), gross: Number(r.gross) })),
+      operatorTaxNumber: Number(operator),
+      // Sent later than at issue time (an earlier attempt failed, or FURS was
+      // never reached) — FURS requires the flag then.
+      subsequentSubmit: inv.furs_attempts > 0 || Date.now() - issuedAt.getTime() > 2 * 60 * 1000,
+      reference,
+      zoi: inv.furs_zoi ?? undefined,
+    };
+
+    // The ZOI and QR value go onto the invoice before sending, so the printout
+    // has them even if FURS doesn't answer.
+    const zoi = input.zoi ?? (await computeZoi(input, creds));
+    input.zoi = zoi;
+    const qr = fursQrValue(zoi, taxNumber, issuedAt);
+    if (!inv.furs_zoi) await record(service, inv.id, { status: 'pending', zoi, qr, operator });
+
+    try {
+      const result = await fiscalizeInvoice(input, creds);
+      if (result.ok && result.eor) {
+        await record(service, inv.id, { status: 'confirmed', eor: result.eor, error: null });
+        return { status: 'confirmed', eor: result.eor, zoi };
+      }
+      const error = [result.errorCode, result.errorMessage].filter(Boolean).join(': ') || 'FURS ni potrdil računa.';
+      // An HTTP-level failure (no JWS answer) is worth retrying; a FURS error code isn't.
+      const status = result.errorCode ? 'failed' : 'pending';
+      await record(service, inv.id, { status, error });
+      return { status, zoi, error };
+    } catch (sendError) {
+      const error = `FURS ni dosegljiv: ${sendError instanceof Error ? sendError.message : String(sendError)}`;
+      await record(service, inv.id, { status: 'pending', error });
+      return { status: 'pending', zoi, error };
+    }
+  } catch (unexpected) {
+    await service.rpc('release_invoice_furs', { p_invoice_id: inv.id });
+    throw unexpected;
   }
 }
 

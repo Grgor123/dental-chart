@@ -109,6 +109,16 @@ export async function sendAppointmentEmail(
     const rows = (existing ?? []) as { status: string }[];
     if (rows.some((r) => r.status !== 'failed')) return { status: 'skipped', reason: 'already sent' };
     if (rows.length >= MAX_FAILED_ATTEMPTS) return { status: 'skipped', reason: 'failed too often' };
+    // One sender at a time (migration 088): a job and a manual send retrying
+    // the same failed email could otherwise both pass the check above and both
+    // send it (code review 2026-12-08). Without the migration the call fails
+    // and sending goes on as before.
+    const { data: claimed, error: claimError } = await supabase.rpc('claim_appointment_email', {
+      p_appointment_id: appointmentId,
+      p_email_type: templateKey,
+      p_seconds: 300,
+    });
+    if (!claimError && claimed === false) return { status: 'skipped', reason: 'being sent' };
   }
 
   const { data, error } = await supabase.from('appointments').select(APPOINTMENT_SELECT).eq('id', appointmentId).single();

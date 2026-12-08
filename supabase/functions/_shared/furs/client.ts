@@ -32,6 +32,8 @@ export function fursHttpClient(creds: FursCredentials): Deno.HttpClient {
   return client;
 }
 
+const FURS_TIMEOUT_MS = 60_000;
+
 /** POST a JSON body to a FURS endpoint (e.g. 'echo', 'invoices') with this certificate. */
 export async function fursPost(path: string, body: unknown, creds: FursCredentials): Promise<{ status: number; json: unknown; text: string }> {
   const res = await fetch(`${FURS_BASE_URL}/${path}`, {
@@ -39,6 +41,10 @@ export async function fursPost(path: string, body: unknown, creds: FursCredentia
     headers: { 'Content-Type': 'application/json; charset=UTF-8' },
     body: JSON.stringify(body),
     client: fursHttpClient(creds),
+    // Well under the 3-minute send claim (migration 085): a hanging FURS can't
+    // outlive it and let a second sender submit the same invoice (code review
+    // 2026-12-08). A timeout throws → the invoice stays pending and is retried.
+    signal: AbortSignal.timeout(FURS_TIMEOUT_MS),
   });
   const text = await res.text();
   let json: unknown = null;
