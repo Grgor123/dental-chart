@@ -594,6 +594,9 @@ export function normalizeScan(input: string): string {
   let s = input.replace(/[\r\n]+/g, '').trim();
   // AIM symbology identifier some scanners prefix (]d2 DataMatrix, ]C1 GS1-128, ]Q3 QR, ]e0 DataBar).
   s = s.replace(/^\][A-Za-z]\d/, '');
+  // A leading FNC1 (GS) some readers keep at the start of a GS1 DataMatrix —
+  // String.trim() leaves control characters in place.
+  s = s.replace(/^[\u0000-\u001f\u00e8]+/, '').replace(/[\u0000-\u001f]+$/, '');
   // Spelled-out separators from scanner keyboard settings.
   s = s.replace(/<GS>|\{GS\}|\[GS\]|\^\]|<FNC1>/gi, GS);
   // GS1 Digital Link (QR with a web address).

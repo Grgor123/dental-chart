@@ -466,7 +466,8 @@ function ReceiptSession({
       else setNewArticle({ scan: null, ean: digits });
       return;
     }
-    setMessage({ text: 'To ni koda UDI ali EAN.', tone: 'error' });
+    // What was read, so a misread can be told from a code we don't understand.
+    setMessage({ text: `To ni koda UDI ali EAN (prebrano: ${text.replace(/[\u0000-\u001f]/g, '·').slice(0, 60)}).`, tone: 'error' });
   }
 
   const total = lines.reduce((s, l) => s + l.quantity, 0);

@@ -19,6 +19,7 @@ import type { DecodeHintType as DecodeHint } from '@zxing/library';
 // The Barcode Detection API isn't in TypeScript's DOM types yet.
 interface DetectedBarcode {
   rawValue: string;
+  format?: string;
 }
 interface NativeBarcodeDetector {
   detect(source: HTMLVideoElement): Promise<DetectedBarcode[]>;
@@ -37,6 +38,30 @@ type CameraCaps = MediaTrackCapabilities & {
 // barcodes (EAN-13 / EAN-8 / UPC, ITF-14 on outer boxes) — Gregor, 2026-12-04.
 const NATIVE_FORMATS = ['data_matrix', 'code_128', 'qr_code', 'code_39', 'aztec', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf'];
 const START_ZOOM = 2;
+
+// 2D codes and Code 128 / 39 carry the UDI and have strong error checks: when
+// the picture has one, it wins over a 1D retail barcode.
+const PREFERRED_FORMATS = ['data_matrix', 'qr_code', 'aztec', 'code_128', 'code_39'];
+
+/** GS1 mod-10 check digit of a numeric code (EAN, UPC, ITF-14). */
+function gs1CheckOk(digits: string): boolean {
+  if (!/^\d{8,14}$/.test(digits)) return false;
+  const body = digits.slice(0, -1);
+  let sum = 0;
+  for (let i = 0; i < body.length; i++) sum += Number(body[body.length - 1 - i]) * (i % 2 === 0 ? 3 : 1);
+  return (10 - (sum % 10)) % 10 === Number(digits[digits.length - 1]);
+}
+
+/** Is this read believable? ITF has almost no error checking, so the camera
+ *  "sees" short ITF numbers in a DataMatrix or printed text (Gregor
+ *  2026-12-08: Dekaseptol's UDI came out as "To ni koda UDI ali EAN"). Only
+ *  a real ITF-14 with a valid check digit is kept; EAN / UPC need theirs too. */
+function plausibleRead(format: string | undefined, text: string): boolean {
+  const f = (format ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (f === 'itf') return text.length === 14 && gs1CheckOk(text);
+  if (f === 'ean13' || f === 'ean8' || f === 'upca' || f === 'upce') return f === 'upce' || gs1CheckOk(text);
+  return true;
+}
 
 /** The browser's own barcode reader, if it can read DataMatrix; else null. */
 async function nativeDetector(): Promise<NativeBarcodeDetector | null> {
@@ -184,8 +209,9 @@ export function CameraScanner({
             if (busy || done || video.readyState < 2) return;
             busy = true;
             try {
-              const codes = await native.detect(video);
-              const text = codes[0]?.rawValue ?? '';
+              const codes = (await native.detect(video)).filter((c) => c.rawValue && plausibleRead(c.format, c.rawValue));
+              const best = codes.find((c) => PREFERRED_FORMATS.includes(c.format ?? '')) ?? codes[0];
+              const text = best?.rawValue ?? '';
               if (text && handle(text)) stop?.();
             } catch {
               // a frame that can't be read — try the next one
@@ -218,6 +244,7 @@ export function CameraScanner({
           const reader = new BrowserMultiFormatReader(hints);
           const controls = await reader.decodeFromStream(stream, video, (result) => {
             if (!result) return;
+            if (!plausibleRead(BarcodeFormat[result.getBarcodeFormat()], result.getText())) return;
             if (handle(result.getText())) stop?.();
           });
           zxingStop = () => controls.stop();
