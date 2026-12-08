@@ -10,6 +10,7 @@ import { useAppointmentSearch } from '../hooks/useAppointmentSearch';
 import { APPOINTMENT_STATUS_META } from '../lib/appointmentStatus';
 import { listFreeSlots } from '../lib/nextFreeSlot';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { AppNavContext } from '../contexts/AppNavContext';
 import { MobileTimeGrid, MOBILE_GUTTER, type GridSelection } from '../components/mobile/MobileTimeGrid';
 import { MobileBookingForm, type BookingDraft } from '../components/mobile/MobileBookingForm';
 import { MobileScan } from '../components/mobile/MobileScan';
@@ -106,6 +107,23 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   const therapists = useMemo(() => allTherapists.filter((t) => !t.archived && isBookable(t)), [allTherapists]);
 
   const [tab, setTab] = useState<'calendar' | 'messages' | 'scan'>('calendar');
+  // A Prevzem being scanned is kept only once confirmed or saved as a draft
+  // (Gregor, 2026-12-08): leaving it asks first.
+  const leaveGuard = useRef<(() => boolean) | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+  const nav = useMemo(
+    () => ({
+      setLeaveGuard: (guard: (() => boolean) | null) => {
+        leaveGuard.current = guard;
+      },
+      confirmLeave: (action: () => void) => {
+        if (leaveGuard.current?.()) setPendingLeave(() => action);
+        else action();
+      },
+    }),
+    []
+  );
+  const goTab = (next: 'calendar' | 'messages' | 'scan') => nav.confirmLeave(() => setTab(next));
   const [view, setView] = useState<View>(loadView);
   const [selectedDate, setSelectedDate] = useState(() => toDateIso(new Date()));
   // The team member linked to this login (Nastavitve → Ekipa → Uporabniški
@@ -307,6 +325,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   const selectedDay = parseIso(selectedDate < today && dates.includes(today) ? today : selectedDate);
 
   return (
+    <AppNavContext.Provider value={nav}>
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-white pt-[env(safe-area-inset-top)]">
       {tab === 'scan' ? (
         <MobileScan />
@@ -455,9 +474,9 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
       )}
 
       <nav className="grid flex-none grid-cols-3 border-t border-[var(--line,#ccd6d4)] bg-white pb-[env(safe-area-inset-bottom)]">
-        <NavButton active={tab === 'calendar'} label="Koledar" icon="calendar" onClick={() => setTab('calendar')} />
-        <NavButton active={tab === 'messages'} label="Sporočila" icon="chat" onClick={() => setTab('messages')} />
-        <NavButton active={tab === 'scan'} label="Skeniraj" icon="scan" onClick={() => setTab('scan')} />
+        <NavButton active={tab === 'calendar'} label="Koledar" icon="calendar" onClick={() => goTab('calendar')} />
+        <NavButton active={tab === 'messages'} label="Sporočila" icon="chat" onClick={() => goTab('messages')} />
+        <NavButton active={tab === 'scan'} label="Skeniraj" icon="scan" onClick={() => goTab('scan')} />
       </nav>
 
       {menuOpen && (
@@ -582,7 +601,23 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
           Pacient dobi obvestilo o spremembi po e-pošti.
         </ConfirmDialog>
       )}
+
+      {pendingLeave && (
+        <ConfirmDialog
+          confirmLabel="Zapusti brez shranjevanja"
+          onCancel={() => setPendingLeave(null)}
+          onConfirm={() => {
+            const action = pendingLeave;
+            setPendingLeave(null);
+            leaveGuard.current = null;
+            action();
+          }}
+        >
+          Ali res želite zapustiti prevzem? Skenirani podatki niso shranjeni in se bodo izgubili. Prevzem ostane le, če ga potrdite ali shranite kot osnutek.
+        </ConfirmDialog>
+      )}
     </div>
+    </AppNavContext.Provider>
   );
 }
 

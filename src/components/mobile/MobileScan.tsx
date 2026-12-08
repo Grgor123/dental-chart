@@ -7,12 +7,14 @@ import { OpenMode } from './scan/OpenMode';
 import { PatientMode } from './scan/PatientMode';
 import { ReceiptMode } from './scan/ReceiptMode';
 import { CountMode } from './scan/CountMode';
+import { useAppNav } from '../../contexts/AppNavContext';
 
 // The phone's Skeniraj tab (Gregor, 2026-12-02 — feature list row 104): the
 // phone as a scanner for Materiali / Skladišče / MDR. Five jobs, each reusing
 // the computer's rules: Poglej artikel, Odpri paket, Na pacienta (MDR; hidden
-// while the practice's MDR switch is off), Prevzem and Inventura (drafts,
-// finished on the computer).
+// while the practice's MDR switch is off), Prevzem (kept only once confirmed or
+// saved as a draft — leaving asks first) and Inventura (a draft, finished on
+// the computer).
 
 type Mode = 'lookup' | 'open' | 'patient' | 'receipt' | 'count';
 
@@ -51,6 +53,7 @@ const MODES: { mode: Mode; title: string; text: string; icon: ReactNode }[] = [
 
 export function MobileScan() {
   const [mode, setMode] = useState<Mode | null>(null);
+  const { confirmLeave } = useAppNav();
   const mdrEnabled = useMaterialSettings().settings.mdrEnabled;
   const articlesHook = useArticles();
   const { issuers: allIssuers } = useIssuers();
@@ -65,7 +68,7 @@ export function MobileScan() {
         <div className="flex flex-none items-center gap-2 border-b border-[#e3e8e7] bg-white px-2 py-2">
           <button
             type="button"
-            onClick={() => setMode(null)}
+            onClick={() => (confirmLeave ? confirmLeave(() => setMode(null)) : setMode(null))}
             className="flex h-10 w-10 items-center justify-center rounded-full text-2xl text-[var(--ink,#1c2624)] active:bg-[var(--bg,#eef2f1)]"
             aria-label="Nazaj"
           >

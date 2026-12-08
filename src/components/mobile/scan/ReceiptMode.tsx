@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useAppNav } from '../../../contexts/AppNavContext';
 import { parseUdi, type ParsedUdi } from '../../../lib/udi';
 import {
   addArticleCode,
@@ -39,7 +40,9 @@ import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButto
 // the receipt editor (ReceiptEditor.tsx): a UDI package keeps its LOT /
 // expiry / SN, the same article again = quantity + 1, an unknown code is
 // named here (or added to an article you already have — another producer),
-// the price is prefilled from the last purchase. Saved automatically.
+// the price is prefilled from the last purchase. Nothing is saved until
+// "Potrdi prevzem" or "Shrani kot osnutek in zapri" (Gregor, 2026-12-08 — a
+// scan abandoned with back must not leave a draft); leaving asks first.
 // "Potrdi prevzem" books it right here (Gregor, 2026-12-03): one row per
 // article + LOT + expiry with − / +, the price editable (last purchase price;
 // a new article 0 € with a warning), supplier required, then a summary of what
@@ -281,14 +284,20 @@ function ReceiptSession({
     return true;
   }
 
-  // Saved a moment after every change, so nothing is lost on the phone.
+  // Unsaved scans: back / another tab ask first (MobileApp), closing the
+  // browser tab warns too.
+  const { setLeaveGuard } = useAppNav();
+  const unsaved = dirty && !posted;
   useEffect(() => {
-    if (!dirty || saving) return;
-    const t = window.setTimeout(() => void save(), 1500);
-    return () => window.clearTimeout(t);
-    // save() reads the latest lines through the ref.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, lines, saving]);
+    if (!unsaved) return;
+    setLeaveGuard?.(() => true);
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      setLeaveGuard?.(null);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [unsaved, setLeaveGuard]);
 
   function setPrice(key: string, unitPrice: number) {
     setLines((list) => list.map((l) => (l.key === key ? { ...l, unitPrice, netAmount: null } : l)));
@@ -662,7 +671,7 @@ function ReceiptSession({
         type="button"
         disabled={saving}
         onClick={async () => {
-          if (lines.length === 0 && !documentId) {
+          if (!dirty && !documentId) {
             onDone(null);
             return;
           }
@@ -674,7 +683,7 @@ function ReceiptSession({
         Shrani kot osnutek in zapri
       </button>
       <p className="px-1 text-xs text-[var(--muted,#6f7c79)]">
-        {saving ? 'Shranjujem …' : dirty ? 'Neshranjene spremembe …' : documentId ? 'Osnutek je shranjen.' : ''} Cene so brez DDV, za kos, pred popustom (kot pri
+        {saving ? 'Shranjujem …' : dirty ? 'Ni shranjeno — potrdite prevzem ali ga shranite kot osnutek.' : documentId ? 'Osnutek je shranjen.' : ''} Cene so brez DDV, za kos, pred popustom (kot pri
         zadnjem prevzemu). Popust na račun in stroške prevoza vnesete na računalniku pred potrditvijo (ali kot osnutek).
       </p>
       {confirming && (
