@@ -549,8 +549,9 @@ export function useInvoice(invoiceId: string) {
         .select('id')
         .eq('invoice_id', invoiceId);
       if (oldLinesError) return { error: friendlyError(oldLinesError.message) };
+      let newIds: string[] = [];
       if (lines.length > 0) {
-        const { error: insertError } = await supabase.from('invoice_lines').insert(
+        const { data: inserted, error: insertError } = await supabase.from('invoice_lines').insert(
           lines.map((l, i) => ({
             invoice_id: invoiceId,
             position: i,
@@ -569,13 +570,17 @@ export function useInvoice(invoiceId: string) {
             // Only sent when set, so saving works before migration 061 too.
             ...(l.treatmentPlanItemId ? { treatment_plan_item_id: l.treatmentPlanItemId } : {}),
           }))
-        );
+        ).select('id');
         if (insertError) return { error: friendlyError(insertError.message) };
+        newIds = (inserted ?? []).map((l) => l.id as string);
       }
       const oldIds = (oldLines ?? []).map((l) => l.id as string);
       if (oldIds.length > 0) {
         const { error: deleteError } = await supabase.from('invoice_lines').delete().in('id', oldIds);
         if (deleteError) {
+          // Take the new copy out again, so the draft doesn't hold every line
+          // twice (code review round 9); the old lines are still there.
+          if (newIds.length > 0) await supabase.from('invoice_lines').delete().in('id', newIds);
           await reload();
           return { error: friendlyError(deleteError.message) };
         }

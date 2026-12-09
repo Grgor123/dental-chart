@@ -99,8 +99,6 @@ Deno.serve(async (req) => {
     return json({ error: 'PDF predračuna ni bilo mogoče pripraviti.' }, 500);
   }
 
-  await service.from('treatment_plans').update({ sent_at: new Date().toISOString() }).eq('id', plan.id);
-
   const override = await loadTemplateOverride(service, patient.practice_id, 'treatment_plan');
   const sender = resolveSenderIdentity({
     name: practice.name,
@@ -131,6 +129,9 @@ Deno.serve(async (req) => {
       attachmentIcs: null,
       attachments: [{ filename: `predracun-${fullPlan.number}.pdf`, contentType: 'application/pdf', base64: pdfBase64 }],
     });
+    // "Poslano pacientu" only once the email really went out (code review round 9).
+    const { error: sentError } = await service.from('treatment_plans').update({ sent_at: new Date().toISOString() }).eq('id', plan.id);
+    if (sentError) console.error(`Plan ${plan.id} sent, but sent_at not saved:`, sentError.message);
     await logEmail(service, {
       patientId: patient.id,
       appointmentId: null,

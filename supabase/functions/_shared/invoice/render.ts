@@ -385,7 +385,14 @@ function renderA4(doc: InvoiceDocument, extras: RenderExtras): string {
     function report(status, message) { if (window.__invoicePreviewReport) window.__invoicePreviewReport(status, message); }
     var page = document.querySelector('body > .page');
     var style = document.getElementById('invoice-css');
-    if (!page || !style || !window.Paged) { report('error', 'Paged.js ni na voljo'); return; }
+    // Without Paged.js the invoice stays one flowing page — and a self-printing
+    // frame still prints it (nobody else calls print for it).
+    if (!page || !style || !window.Paged) {
+      report('error', 'Paged.js ni na voljo');
+      document.body.className = 'flow';
+      ${extras.autoPrint ? 'window.focus(); window.print();' : ''}
+      return;
+    }
     var sheet = {};
     sheet[window.location.href] = style.textContent;
     var content = document.createElement('template');

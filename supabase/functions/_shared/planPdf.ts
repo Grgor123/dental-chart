@@ -9,6 +9,9 @@
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from 'npm:pdf-lib@1.17.1';
 import fontkit from 'npm:@pdf-lib/fontkit@1.1.1';
 import { layoutParagraph, loadFonts } from './consentPdf.ts';
+// Same rounding as invoices (half away from zero, Postgres-like), so a
+// predračun and the invoice made from it agree to the cent.
+import { roundCents } from './invoice/calc.ts';
 
 export interface PlanPdfItem {
   name: string;
@@ -68,7 +71,7 @@ function dateTime(iso: string): string {
   return new Date(iso).toLocaleString('sl-SI', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Ljubljana' });
 }
 export function planLineTotal(item: Pick<PlanPdfItem, 'quantity' | 'unitPriceEur' | 'discountPercent'>): number {
-  return Math.round(item.quantity * item.unitPriceEur * (1 - item.discountPercent / 100) * 100) / 100;
+  return roundCents(item.quantity * item.unitPriceEur * (1 - item.discountPercent / 100));
 }
 
 /** Wraps text to lines that fit `width` (plain, no bold). */
@@ -187,7 +190,7 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
     });
     ensure(24);
     y -= 18;
-    rightText(`Skupaj: ${eur(Math.round(total * 100) / 100)}`, PAGE_W - MARGIN, 12, bold);
+    rightText(`Skupaj: ${eur(roundCents(total))}`, PAGE_W - MARGIN, 12, bold);
   }
   ensure(40);
   y -= 18;

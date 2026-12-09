@@ -256,10 +256,8 @@ Deno.serve(async (req) => {
       if (settings?.reminder_report_last_sent === todayYmd) continue;
       try {
         const skipped = await sendReport(practice, settings);
-        if (skipped) {
-          console.log(`Report for practice ${practice.id} not sent: ${skipped}`);
-          continue;
-        }
+        // Nothing to report / no recipient: not an error, tried again tomorrow.
+        if (skipped) continue;
         await admin
           .from('practice_settings')
           .upsert({ practice_id: practice.id, reminder_report_last_sent: todayYmd }, { onConflict: 'practice_id' });

@@ -2,6 +2,7 @@
 // send-treatment-plan (the email with the PDF attached) and treatment-plan
 // (the patient's page and the copy after confirming). Migration 061.
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
+import { roundCents } from './invoice/calc.ts';
 import { planLineTotal, type PlanPdfAcceptance, type PlanPdfInput, type PlanPdfItem } from './planPdf.ts';
 
 export interface PlanItemRow {
@@ -79,7 +80,7 @@ export function variantsOf(plan: PlanRow) {
         id: v.id,
         name: v.name,
         items: items.map((i) => ({ ...i, totalEur: planLineTotal(i) })),
-        totalEur: Math.round(items.reduce((sum, i) => sum + planLineTotal(i), 0) * 100) / 100,
+        totalEur: roundCents(items.reduce((sum, i) => sum + planLineTotal(i), 0)),
       };
     })
     .filter((v) => v.items.length > 0);

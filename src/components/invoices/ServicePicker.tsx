@@ -71,6 +71,15 @@ export function ServicePicker({
       .slice(0, 6);
   }, [other, query]);
 
+  // The other issuers' matches follow this issuer's in the keyboard order
+  // (arrows / Enter), as they do in the list (code review round 9).
+  function pickOther(s: Service) {
+    if (!other) return;
+    other.onPick(s);
+    setQuery('');
+    setOpen(false);
+  }
+
   function reset() {
     setQuery('');
     setHighlight(0);
@@ -111,7 +120,7 @@ export function ServicePicker({
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setHighlight((h) => Math.min(h + 1, entries.length - 1));
+            setHighlight((h) => Math.min(h + 1, entries.length + otherMatches.length - 1));
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             setHighlight((h) => Math.max(h - 1, 0));
@@ -120,6 +129,7 @@ export function ServicePicker({
             const exact = exactArticle();
             if (exact) pick({ kind: 'article', article: exact });
             else if (entries[highlight]) pick(entries[highlight]);
+            else if (otherMatches[highlight - entries.length]) pickOther(otherMatches[highlight - entries.length]);
             else if (query.trim()) setNotFound(query.trim());
           } else if (e.key === 'Escape') {
             setOpen(false);
@@ -184,17 +194,15 @@ export function ServicePicker({
               <li className="border-t border-[var(--line,#ccd6d4)] px-3 pb-1 pt-2 text-xs text-[var(--muted,#6f7c79)]">
                 Drugi izdajatelji — ob izdaji nastane ločen račun:
               </li>
-              {otherMatches.map((s) => (
+              {otherMatches.map((s, j) => (
                 <li key={s.id}>
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      other.onPick(s);
-                      setQuery('');
-                      setOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm hover:bg-[#f7faf9]"
+                    onClick={() => pickOther(s)}
+                    className={`flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm ${
+                      entries.length + j === highlight ? 'bg-[#eef6f4]' : 'hover:bg-[#f7faf9]'
+                    }`}
                   >
                     <span>
                       {s.code && <span className="mr-2 text-[var(--muted,#6f7c79)]">{s.code}</span>}

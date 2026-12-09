@@ -342,6 +342,21 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
   }, [isDraft, invoice?.kind, lines, allServices, articleById, issuerId]);
   const splitBill = billGroups.length > 1;
 
+  // Every line belongs to one OTHER issuer (e.g. only the zavod's article on
+  // the s.p.'s draft): issuing makes it that issuer's invoice anyway, so the
+  // draft becomes that issuer's now — its header in the preview, its payment
+  // methods, its FURS rules (code review round 9).
+  useEffect(() => {
+    if (!isDraft || billGroups.length !== 1 || billGroups[0].issuerId === issuerId) return;
+    const other = issuersHook.issuers.find((i) => i.id === billGroups[0].issuerId);
+    if (!other) return;
+    setFields((f) => ({
+      ...f,
+      issuerId: other.id,
+      paymentMethod: other.paymentMethods.includes(f.paymentMethod) ? f.paymentMethod : other.defaultPaymentMethod,
+    }));
+  }, [isDraft, billGroups, issuerId, issuersHook.issuers]);
+
   // A draft whose payment method this issuer doesn't accept (e.g. after the
   // settings changed) switches to the issuer's default.
   useEffect(() => {
@@ -590,11 +605,11 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       // Straight to FURS. A FURS problem doesn't undo the issue — the invoice
       // shows its FURS status, and the retry job re-sends a pending one. (The
       // function skips bank transfers and issuers without a registered premise.)
+      // Every invoice of the bill is offered: the function itself decides per
+      // invoice (its issuer, method, premise), so none can be left out.
       const ids = issued.ids ?? [invoiceId];
-      if (ids.length > 1 || needsFurs(fields.paymentMethod)) {
-        for (const id of ids) await fiscalizeInvoice(id);
-        await reload();
-      }
+      for (const id of ids) await fiscalizeInvoice(id);
+      await reload();
       // Articles left the stock: fresh numbers for the next sale.
       if (lines.some((l) => l.articleId)) reloadSaleArticles();
       // The aftercare email. Its outcome is shown, never undoes the issue.
@@ -870,7 +885,13 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       placnik: invoice.buyer.name,
       stevilka: invoice.number ?? '',
       racun: invoice.originalNumber ?? '',
-      znesek: formatEur(invoiceTotal(invoice.lines)),
+      // A split bill's email carries every issued invoice of the bill, so the
+      // amount is their sum (code review round 9).
+      znesek: formatEur(
+        otherDocs
+          .filter((o) => o.invoiceId && o.doc.status === 'issued')
+          .reduce((sum, o) => sum + invoiceTotal(o.doc.lines), invoiceTotal(invoice.lines))
+      ),
       rok_placila: payByTransfer && invoice.dueDate ? formatDate(invoice.dueDate) : '',
       iban: payByTransfer && doc.issuer.iban ? formatIban(doc.issuer.iban) : '',
       sklic: payByTransfer ? (paymentReference(invoice.number, invoice.issuedAt) ?? '') : '',
@@ -1249,12 +1270,17 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                         )}
                       </td>
                       <td className="p-0.5">
+                        {/* Any positive amount, comma or dot (0,5 from a predračun),
+                            read on leaving the field; anything else keeps the old value. */}
                         <input
-                          type="number"
-                          min={1}
-                          step={1}
-                          value={line.quantity}
-                          onChange={(e) => updateLine(line.key, { quantity: Math.max(1, Number(e.target.value) || 1) })}
+                          key={`q-${line.key}-${line.quantity}`}
+                          defaultValue={String(line.quantity).replace('.', ',')}
+                          inputMode="decimal"
+                          onBlur={(e) => {
+                            const q = Math.round(Number(e.target.value.trim().replace(',', '.')) * 100) / 100;
+                            if (Number.isFinite(q) && q > 0 && q !== line.quantity) updateLine(line.key, { quantity: q });
+                            else e.target.value = String(line.quantity).replace('.', ',');
+                          }}
                           className={CELL_INPUT + ' text-right'}
                         />
                       </td>
@@ -1702,6 +1728,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
         <PlanItemsDialog
           patientId={invoice.patientId}
           onThisInvoice={planItemsOnInvoice}
+          invoiceId={invoice.id}
           onAdd={addFromPlan}
           onClose={() => setPlanItemsOpen(false)}
         />

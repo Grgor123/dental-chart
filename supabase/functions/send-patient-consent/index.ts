@@ -88,11 +88,14 @@ Deno.serve(async (req) => {
   if (!patient.email) return json({ error: 'Pacient nima e-poštnega naslova.' }, 409);
   if (patient.email_opt_out) return json({ error: 'Pacient se je odjavil od e-pošte — uporabite kodo QR.' }, 409);
 
+  // The link must already be valid for 30 days when the email arrives;
+  // "Poslano po e-pošti" (sent_at) is set only after a successful send.
   const now = new Date();
-  await service
+  const { error: expiryError } = await service
     .from('patient_consents')
-    .update({ sent_at: now.toISOString(), expires_at: new Date(now.getTime() + LINK_VALID_DAYS * 86400000).toISOString() })
+    .update({ expires_at: new Date(now.getTime() + LINK_VALID_DAYS * 86400000).toISOString() })
     .eq('id', consent.id);
+  if (expiryError) return json({ error: 'Povezave ni bilo mogoče pripraviti.' }, 500);
 
   const override = await loadTemplateOverride(service, patient.practice_id, 'patient_consent');
   const sender = resolveSenderIdentity({
@@ -123,6 +126,8 @@ Deno.serve(async (req) => {
       html: content.html,
       attachmentIcs: null,
     });
+    const { error: sentError } = await service.from('patient_consents').update({ sent_at: new Date().toISOString() }).eq('id', consent.id);
+    if (sentError) console.error(`Consent ${consent.id} sent, but sent_at not saved:`, sentError.message);
     await logEmail(service, {
       patientId: patient.id,
       appointmentId: null,

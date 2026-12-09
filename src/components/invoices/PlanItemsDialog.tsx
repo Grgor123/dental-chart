@@ -11,18 +11,20 @@ interface PlanItemsDialogProps {
   patientId: string;
   /** Plan item ids already on this draft. */
   onThisInvoice: Set<string>;
+  /** The invoice being edited — its saved lines don't count as "already invoiced". */
+  invoiceId?: string;
   onAdd: (items: AcceptedPlanItem[]) => void;
   onClose: () => void;
 }
 
-export function PlanItemsDialog({ patientId, onThisInvoice, onAdd, onClose }: PlanItemsDialogProps) {
+export function PlanItemsDialog({ patientId, onThisInvoice, invoiceId, onAdd, onClose }: PlanItemsDialogProps) {
   const [items, setItems] = useState<AcceptedPlanItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
-    loadAcceptedPlanItems(patientId).then((result) => {
+    loadAcceptedPlanItems(patientId, invoiceId).then((result) => {
       if (cancelled) return;
       if (result.error) setError(result.error);
       const list = result.items ?? [];
@@ -32,7 +34,7 @@ export function PlanItemsDialog({ patientId, onThisInvoice, onAdd, onClose }: Pl
     return () => {
       cancelled = true;
     };
-  }, [patientId, onThisInvoice]);
+  }, [patientId, onThisInvoice, invoiceId]);
 
   const byPlan = useMemo(() => {
     const groups = new Map<string, AcceptedPlanItem[]>();

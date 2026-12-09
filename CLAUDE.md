@@ -5920,6 +5920,29 @@ Gregor** (feature list row 120, sheet "To test"):
 - Turning a post off deletes the key (no empty row; the Stalno / Mlečno
   choice stays offered); `detectChartWork` sorts by created_at then visit id.
 
+**Round 9** (invoice screens, predračun, consent / plan emails, remaining
+functions; 10 fixes; `send-treatment-plan`, `treatment-plan`,
+`send-patient-consent`, `send-reminder-report` deployed). **Not yet tested by
+Gregor** (feature list row 121, sheet "To test"):
+
+- A draft whose lines all belong to ONE other issuer switches to that issuer
+  (`InvoiceEditor` effect on `billGroups`) — issue_bill() made it that
+  issuer's invoice anyway, while methods / FURS / preview used the draft's
+  issuer, so a cash invoice could stay unconfirmed. After "Izdaj" every
+  returned invoice goes to `fiscalize-invoice` (it skips transfers and
+  unregistered premises itself).
+- Invoice line quantity: any positive decimal (comma or dot), read on blur.
+- `treatment_plans.sent_at` / `patient_consents.sent_at` written only after a
+  successful send (the consent's `expires_at` still before, so the link is valid).
+- Predračun totals use `roundCents()` from `_shared/invoice/calc.ts` (app,
+  PDF, patient page) — same rounding as invoices.
+- `saveDraft`: a failed delete of the old lines removes the just-inserted ones.
+- "Dodaj iz predračuna" ignores the edited invoice's own saved lines
+  (`loadAcceptedPlanItems(patientId, excludeInvoiceId)`).
+- A4 self-printing without Paged.js falls back to one page and still prints.
+- ServicePicker: arrows / Enter reach "Drugi izdajatelji"; split-bill email
+  `{znesek}` = sum of the attached invoices; no `console.log` in the report job.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6963,7 +6986,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-09 (code review round 8 — chart and clinical screens, 9 fixes, app only; see "Code review 2026-12-08").*
+*Last updated: 2026-12-09, later (code review round 9 — invoices, predračun, consent / plan emails, 10 fixes, 4 functions deployed; rounds so far: 9, 84 fixes; see "Code review 2026-12-08").*
+
+*Previous entry: 2026-12-09 (code review round 8 — chart and clinical screens, 9 fixes, app only).*
 
 *Previous entry: 2026-12-08, night (code review: 7 rounds, 65 fixes, migrations 084–088; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 

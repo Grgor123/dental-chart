@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { roundCents } from '../../supabase/functions/_shared/invoice/calc';
 import { usePracticeContext } from '../contexts/PracticeContext';
 
 // Treatment plans / predračun (migration 061): a patient's plans (the record's
@@ -71,11 +72,11 @@ export const PLAN_STATUS_LABELS: Record<PlanStatus, string> = {
 };
 
 export function itemTotal(item: Pick<PlanItem, 'quantity' | 'unitPriceEur' | 'discountPercent'>): number {
-  return Math.round(item.quantity * item.unitPriceEur * (1 - item.discountPercent / 100) * 100) / 100;
+  return roundCents(item.quantity * item.unitPriceEur * (1 - item.discountPercent / 100));
 }
 
 export function variantTotal(variant: PlanVariant): number {
-  return Math.round(variant.items.reduce((sum, i) => sum + itemTotal(i), 0) * 100) / 100;
+  return roundCents(variant.items.reduce((sum, i) => sum + itemTotal(i), 0));
 }
 
 type Row = Record<string, unknown>;
@@ -129,14 +130,18 @@ function rowToPlan(row: Row, invoiced: Record<string, string>): TreatmentPlan {
 }
 
 /** Item id → invoice number, for items on a non-cancelled invoice (credit notes don't count). */
-async function loadInvoiced(itemIds: string[]): Promise<Record<string, string>> {
+async function loadInvoiced(itemIds: string[], excludeInvoiceId?: string): Promise<Record<string, string>> {
   if (itemIds.length === 0) return {};
-  const { data } = await supabase
+  let query = supabase
     .from('invoice_lines')
     .select('treatment_plan_item_id, invoices!inner(number, kind, cancelled_at)')
     .in('treatment_plan_item_id', itemIds)
     .eq('invoices.kind', 'invoice')
     .is('invoices.cancelled_at', null);
+  // The invoice being edited doesn't count — what's on it is the editor's
+  // own (unsaved) lines, not its last saved copy (code review round 9).
+  if (excludeInvoiceId) query = query.neq('invoice_id', excludeInvoiceId);
+  const { data } = await query;
   const map: Record<string, string> = {};
   for (const l of (data ?? []) as Row[]) {
     const inv = l.invoices as { number: string | null };
@@ -145,7 +150,7 @@ async function loadInvoiced(itemIds: string[]): Promise<Record<string, string>> 
   return map;
 }
 
-async function loadPlans(filter: { patientId?: string; planId?: string }): Promise<{ plans?: TreatmentPlan[]; error?: string }> {
+async function loadPlans(filter: { patientId?: string; planId?: string; excludeInvoiceId?: string }): Promise<{ plans?: TreatmentPlan[]; error?: string }> {
   let query = supabase.from('treatment_plans').select(PLAN_SELECT).order('created_at', { ascending: false });
   if (filter.patientId) query = query.eq('patient_id', filter.patientId);
   if (filter.planId) query = query.eq('id', filter.planId);
@@ -153,7 +158,7 @@ async function loadPlans(filter: { patientId?: string; planId?: string }): Promi
   if (error) return { error: error.message };
   const rows = (data ?? []) as unknown as Row[];
   const itemIds = rows.flatMap((r) => ((r.treatment_plan_items as Row[] | null) ?? []).map((i) => i.id as string));
-  const invoiced = await loadInvoiced(itemIds);
+  const invoiced = await loadInvoiced(itemIds, filter.excludeInvoiceId);
   return { plans: rows.map((r) => rowToPlan(r, invoiced)) };
 }
 
@@ -367,8 +372,11 @@ export interface AcceptedPlanItem extends PlanItem {
 
 /** "Dodaj iz predračuna": every item of the patient's accepted plans (the
  *  chosen variant only), with whether it's invoiced already. */
-export async function loadAcceptedPlanItems(patientId: string): Promise<{ items?: AcceptedPlanItem[]; error?: string }> {
-  const result = await loadPlans({ patientId });
+export async function loadAcceptedPlanItems(
+  patientId: string,
+  excludeInvoiceId?: string
+): Promise<{ items?: AcceptedPlanItem[]; error?: string }> {
+  const result = await loadPlans({ patientId, excludeInvoiceId });
   if (result.error) return { error: result.error };
   const items: AcceptedPlanItem[] = [];
   for (const plan of result.plans ?? []) {
