@@ -350,6 +350,8 @@ src/
     chartBilling.ts             # Billable chart marks, ZZZS code → mark
                                 # auto-links, detectChartWork() (what changed
                                 # in a visit) — see "ZZZS šifrant" below
+    fetchAllRows.ts             # Reads past PostgREST's 1000 rows (paging,
+                                # batched .in()) — code review round 8
     spreadsheet.ts              # CSV + .xlsx reader (no library), price-list
                                 # CSV template
     aftercarePrint.ts           # "Natisni navodila" A4 printout
@@ -5893,6 +5895,31 @@ sheet "To test"):
   policies): one sender at a time per appointment email (not for `force` or
   `appointment_rescheduled`).
 
+**Round 8** (chart and clinical screens — perio entry, voice, history,
+chart → invoice; 9 fixes; app only, no migration / deploy). **Not yet tested by
+Gregor** (feature list row 120, sheet "To test"):
+
+- Perio auto-advance (`advancePerioPoint`) skips positions with nothing to
+  probe — a milk tooth shown there, an unerupted position, an impacted tooth;
+  before, digits were saved to a hidden tooth.
+- Shift+digit reads the digit from `e.code` (with Shift, `e.key` is "#", '"' …).
+- Voice: no pocket / recession on a milk, unerupted or impacted tooth (refused
+  with a message); `nextPerioTooth` returns null for a tooth in neither arch
+  order (54 jumped to 48); the dentition is passed as `notProbeable`.
+- Voice undo snapshots are read through no-op functional updates (an
+  unrendered earlier phrase is included); bridge anchors see
+  `pendingAllRef` (statuses from phrases not yet rendered).
+- `useToothHistory` sorts on the client (visit date, then created_at), newest
+  first — a foreign-table order doesn't order the rows.
+- `lib/fetchAllRows.ts` (`fetchAllRows` / `fetchAllRowsIn`): paging past
+  PostgREST's 1000 rows + batched `.in()`; used by `loadChartWork` (Dodaj iz
+  karte, Neobračunano) and `usePatients`. **Rule: a list that can grow past
+  1000 rows is read with these, with a stable order.**
+- Plan suggestions count a surface as caries by its resolved status
+  (`surfaces[s] ?? surfaces.all`).
+- Turning a post off deletes the key (no empty row; the Stalno / Mlečno
+  choice stays offered); `detectChartWork` sorts by created_at then visit id.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6936,7 +6963,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-08, night (code review: 7 rounds, 65 fixes, migrations 084–088; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
+*Last updated: 2026-12-09 (code review round 8 — chart and clinical screens, 9 fixes, app only; see "Code review 2026-12-08").*
+
+*Previous entry: 2026-12-08, night (code review: 7 rounds, 65 fixes, migrations 084–088; online booking: Turnstile keys set, Calendly-style month calendar; phone Prevzem and Inventura no longer autosaved, leave warning; one Inventura at a time per issuer; warnings for a delivery note already received and a duplicate EAN; camera ignores bogus ITF reads — see "Skladišče — delivery note code" and "Phone version for staff".)*
 
 *Previous entry: 2026-12-08 (Prevzem from the supplier's delivery note code —
 migrations 081–083, tested with a real Dentalversender delivery; phone

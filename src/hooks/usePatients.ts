@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { FunctionsHttpError } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
+import { fetchAllRows } from '../lib/fetchAllRows';
 import { usePracticeContext } from '../contexts/PracticeContext';
 import type { Patient } from '../types/dental';
 
@@ -122,17 +123,23 @@ export function usePatients() {
 
   const reload = useCallback(async () => {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('patients')
-      .select(PATIENT_COLUMNS)
-      .order('last_name', { ascending: true })
-      .order('first_name', { ascending: true });
+    // Paged: PostgREST returns at most 1000 rows, so a bigger practice would
+    // silently lose patients at the end of the alphabet (code review round 8).
+    const { data, error } = await fetchAllRows((from, to) =>
+      supabase
+        .from('patients')
+        .select(PATIENT_COLUMNS)
+        .order('last_name', { ascending: true })
+        .order('first_name', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    );
     if (error) {
-      setError(error.message);
+      setError(error);
       setLoading(false);
       return;
     }
-    setPatients((data ?? []).map(rowToPatientListItem));
+    setPatients(data.map(rowToPatientListItem));
     setError(null);
     setLoading(false);
   }, []);

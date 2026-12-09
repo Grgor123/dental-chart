@@ -305,7 +305,10 @@ const LOWER_ORDER = [...LOWER_LEFT, ...LOWER_RIGHT];
 
 /** The next tooth along the arch for perio, skipping teeth that can't be probed. */
 export function nextPerioTooth(fdi: string, skip: (fdi: string) => boolean): string | null {
-  const order = UPPER_ORDER.includes(fdi) ? UPPER_ORDER : LOWER_ORDER;
+  // A tooth in neither order (a milk tooth, 51–85) has no perio sequence —
+  // indexOf -1 would otherwise restart at the lower jaw's first tooth (48).
+  const order = UPPER_ORDER.includes(fdi) ? UPPER_ORDER : LOWER_ORDER.includes(fdi) ? LOWER_ORDER : null;
+  if (!order) return null;
   for (let i = order.indexOf(fdi) + 1; i < order.length; i++) {
     if (!skip(order[i])) return order[i];
   }

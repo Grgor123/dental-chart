@@ -26,7 +26,7 @@ import { PatientPlansPanel } from '../components/plans/PatientPlansPanel';
 import { TreatmentPlanPanel } from '../components/plans/TreatmentPlanPanel';
 import { usePatientDentition } from '../hooks/usePatientDentition';
 import { chartQuadrants, childDentition, hasChildDentition, positionOf, uneruptedPositions, type PositionState } from '../lib/dentition';
-import { deciduousAt } from '../data/toothMeta';
+import { deciduousAt, TOOTH_META } from '../data/toothMeta';
 import { useUpcomingAppointments, useNextFreeSlot, type Appointment, type AppointmentStatus } from '../hooks/useAppointments';
 import { TherapistWeekPicker } from '../components/calendar/TherapistWeekPicker';
 import { ConfirmRequestCheckbox } from '../components/calendar/ConfirmRequestCheckbox';
@@ -397,6 +397,8 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     isWholeToothStatus: (status) => redirectsSurfaceEditToWholeTooth(status),
     onSelectTooth: (fdi) => setSelectedFdi(fdi),
     aliases: voiceAliases.map,
+    // A milk tooth shown at the position, or the permanent one not yet through.
+    notProbeable: (fdi) => dentition[fdi] != null,
   });
   const [voicePanelOpen, setVoicePanelOpen] = useState(false);
   function handleVoiceButton() {
@@ -891,7 +893,11 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     const allHavePost = fdis.every((fdi) => postByFdi[fdi]);
     setPostByFdi((prev) => {
       const next = { ...prev };
-      for (const fdi of fdis) next[fdi] = !allHavePost;
+      // Off = no key at all (as endo does), so an untouched tooth stays empty.
+      for (const fdi of fdis) {
+        if (allHavePost) delete next[fdi];
+        else next[fdi] = true;
+      }
       return next;
     });
   }
@@ -950,7 +956,14 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
   function advancePerioPoint(point: PerioPoint): PerioPoint | null {
     if (point.index < 2) return { ...point, index: (point.index + 1) as 0 | 1 | 2 };
     const quadrant = quadrantOf(point.fdi);
-    const nextFdi = quadrant?.[quadrant.indexOf(point.fdi) + 1];
+    if (!quadrant) return null;
+    // Skip positions with nothing to probe — the same rule the rows use for
+    // their own points (PocketDepthRow / PerioGraphRow): a milk tooth or a
+    // not-yet-erupted permanent tooth at that position, or an impacted tooth.
+    // Otherwise the next digits would be saved to a tooth that isn't drawn.
+    const probeable = (fdi: string) =>
+      dentition[fdi] == null && !TOOTH_META[fdi]?.deciduous && surfacesByFdi[fdi]?.all !== 'impacted';
+    const nextFdi = quadrant.slice(quadrant.indexOf(point.fdi) + 1).find(probeable);
     if (!nextFdi) return null;
     return point.kind === 'pocket' ? { kind: 'pocket', fdi: nextFdi, surface: point.surface, index: 0 } : { kind: 'gum', fdi: nextFdi, index: 0 };
   }
@@ -1027,15 +1040,19 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
         setBridgeMessage(null);
         return;
       }
-      if (focusedPerioPoint && /^[0-9]$/.test(e.key)) {
+      // With Shift held, e.key is the shifted character ('#', '"' …), so the
+      // digit is read from the physical key (e.code) for Shift+digit.
+      const codeDigit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code)?.[1];
+      const digit = /^[0-9]$/.test(e.key) ? e.key : e.shiftKey ? codeDigit : undefined;
+      if (focusedPerioPoint && digit != null && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        applyPerioDigit(focusedPerioPoint, Number(e.key), e.shiftKey);
+        applyPerioDigit(focusedPerioPoint, Number(digit), e.shiftKey);
         setFocusedPerioPoint(advancePerioPoint(focusedPerioPoint));
       }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [focusedPerioPoint, applyPerioDigit]);
+  }, [focusedPerioPoint, applyPerioDigit, dentition, surfacesByFdi]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import type { BleedingPoints, EndoStage, GumMargin, PocketDepths, SurfaceMap, ToothStatus } from '../types/dental';
 import { bridgeRange, parseVoiceCommand, type VoiceCommand, type VoiceContext } from '../lib/voice/parseVoiceCommand';
 import { useSpeechRecognition } from './useSpeechRecognition';
+import { TOOTH_META } from '../data/toothMeta';
 
 // Recognition is the browser's own (Chrome/Edge). A cloud engine (OpenAI
 // gpt-4o-transcribe) was tried on 2026-10-20/21 and removed at Gregor's
@@ -73,6 +74,10 @@ const FINDING_WINDOW_MS = 10_000;
 // Teeth the perio sequence passes over.
 const NOT_PROBED: ToothStatus[] = ['missing', 'extracted', 'impacted', 'bridge_pontic', 'prosthesis'];
 
+function setterName(key: keyof ChartMaps): keyof ChartSetters {
+  return `set${key[0].toUpperCase()}${key.slice(1)}` as keyof ChartSetters;
+}
+
 function setKey<T>(setter: Setter<T>, fdi: string, value: T | undefined) {
   setter((prev) => {
     const next = { ...prev };
@@ -117,17 +122,29 @@ interface Options {
   onSelectTooth: (fdi: string) => void;
   /** The practice's taught words (useVoiceAliases). */
   aliases: Record<string, string>;
+  /** Positions with nothing to probe beyond their status — a milk tooth shown
+   *  there or a permanent tooth not yet erupted (the patient's dentition). */
+  notProbeable?: (fdi: string) => boolean;
 }
 
-export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelectTooth, aliases }: Options) {
+export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelectTooth, aliases, notProbeable }: Options) {
+  const notProbeableRef = useRef(notProbeable);
+  useEffect(() => {
+    notProbeableRef.current = notProbeable;
+  });
   const aliasesRef = useRef(aliases);
   useEffect(() => {
     aliasesRef.current = aliases;
   });
   const [log, setLog] = useState<VoiceLogEntry[]>([]);
   const mapsRef = useRef(maps);
+  // Whole-tooth statuses set by phrases whose state updates haven't rendered
+  // yet — mapsRef only catches up after a render, and two phrases can be
+  // finalised back to back. Cleared once the maps include them.
+  const pendingAllRef = useRef<Record<string, ToothStatus>>({});
   useEffect(() => {
     mapsRef.current = maps;
+    pendingAllRef.current = {};
   });
   const contextRef = useRef<VoiceContext>({ currentFdi: null, lastPerio: null, lastFinding: null });
   // When the last filling/caries was said — a surfaces-only phrase completes it
@@ -244,10 +261,15 @@ export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelect
 
   handleTextRef.current = (alternatives: string[]) => {
     const surfaces = mapsRef.current.surfacesByFdi;
+    const statusOf = (fdi: string) => pendingAllRef.current[fdi] ?? surfaces[fdi]?.all;
     const skip = (fdi: string) => {
-      const all = surfaces[fdi]?.all;
-      return !!all && NOT_PROBED.includes(all);
+      const all = statusOf(fdi);
+      return (!!all && NOT_PROBED.includes(all)) || !!notProbeableRef.current?.(fdi);
     };
+    // No perio on a milk tooth, an unerupted position or an impacted tooth —
+    // the chart offers no points there either.
+    const noPerio = (fdi: string) =>
+      !!TOOTH_META[fdi]?.deciduous || statusOf(fdi) === 'impacted' || !!notProbeableRef.current?.(fdi);
     // Parse every guess the recogniser offered and keep the one that makes
     // the most sense: real changes count most, naming a tooth helps, words
     // that weren't understood count against; ties go to the recogniser's
@@ -276,14 +298,22 @@ export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelect
     const unknown = [...result.unknown];
     const remember = (fdi: string) => {
       if (snapshots.some((snap) => snap.fdi === fdi)) return;
-      const m = mapsRef.current;
       const snap = { fdi } as ToothSnapshot;
-      for (const key of MAP_KEYS) (snap as Record<string, unknown>)[key] = m[key][fdi];
+      // Read through a functional update that changes nothing: React runs it
+      // after every update queued so far (an earlier phrase not yet rendered
+      // included) and before this phrase's own — mapsRef could be stale.
+      for (const key of MAP_KEYS) {
+        const setter = setters[setterName(key)] as Setter<unknown>;
+        setter((prev) => {
+          (snap as Record<string, unknown>)[key] = prev[fdi];
+          return prev;
+        });
+      }
       snapshots.push(snap);
     };
-    // Whole-tooth statuses set earlier in this same phrase (state updates
-    // aren't visible yet) — "14 krona 12 krona most" needs them.
-    const setInPhrase: Record<string, ToothStatus> = {};
+    // Whole-tooth statuses set earlier in this or a not-yet-rendered phrase —
+    // "14 krona 12 krona most" needs them.
+    const setInPhrase = pendingAllRef.current;
     for (const cmd of result.commands) {
       if (cmd.kind === 'undo') {
         undo();
@@ -315,6 +345,8 @@ export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelect
           for (const f of plan.pontics) next[f] = { all: 'bridge_pontic' };
           return next;
         });
+        for (const f of plan.newCrowns) setInPhrase[f] = 'crown';
+        for (const f of plan.pontics) setInPhrase[f] = 'bridge_pontic';
         const groupId = `bridge-${plan.range.join('_')}-${Date.now()}`;
         setters.setBridgeGroupByFdi((prev) => {
           const next = { ...prev };
@@ -326,6 +358,10 @@ export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelect
             plan.newCrowns.length ? ' (krona)' : ''
           } · člen ${plan.pontics.join(', ')}`
         );
+        continue;
+      }
+      if ((cmd.kind === 'pocket' || cmd.kind === 'recession') && noPerio(cmd.fdi)) {
+        unknown.push(`zob ${cmd.fdi}: brez meritev žepkov (mlečni, neizrasel ali impaktiran zob) — nič ni vneseno`);
         continue;
       }
       remember(cmd.fdi);

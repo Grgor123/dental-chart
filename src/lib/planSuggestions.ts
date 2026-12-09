@@ -33,12 +33,11 @@ export function plannedMarksFromChart(
     const surfaces = surfacesByFdi[fdi] ?? {};
     const whole = surfaces.all ? WHOLE[surfaces.all] : undefined;
     if (whole) marks.push({ key: `${fdi}:${whole.link.trigger}`, fdi, label: whole.label, link: whole.link });
-    const cariesSurfaces =
-      surfaces.all === 'caries'
-        ? (TOOTH_META[fdi]?.surfaces ?? []).map(String)
-        : Object.entries(surfaces)
-            .filter(([key, value]) => key !== 'all' && value === 'caries')
-            .map(([key]) => key);
+    // Each surface's own status wins over the whole-tooth one (as in
+    // chartBilling's surfaceStatus), so a surface already filled isn't counted.
+    const cariesSurfaces = (TOOTH_META[fdi]?.surfaces ?? [])
+      .map(String)
+      .filter((s) => (surfaces[s as keyof SurfaceMap] ?? surfaces.all) === 'caries');
     if (cariesSurfaces.length > 0) {
       const count = cariesSurfaces.length;
       marks.push({

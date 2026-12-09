@@ -60,17 +60,24 @@ export function useToothHistory(patientId: string, fdi: string) {
       // every tooth_records row regardless of whose patient it belongs to).
       const { data, error: fetchError } = await supabase
         .from('tooth_records')
-        .select('tooth_id, surfaces, post, endo, notes, visits!inner(id, date, closed_at, patient_id)')
+        .select('tooth_id, surfaces, post, endo, notes, visits!inner(id, date, closed_at, created_at, patient_id)')
         .in('tooth_id', positionTeeth(fdi))
-        .eq('visits.patient_id', patientId)
-        .order('date', { foreignTable: 'visits', ascending: false });
+        .eq('visits.patient_id', patientId);
       if (cancelled) return;
       if (fetchError) {
         setError(fetchError.message);
         setLoading(false);
         return;
       }
-      const next: ToothHistoryEntry[] = (data ?? []).map((row) => {
+      // Newest first, sorted here: an order on the embedded visits only
+      // orders inside the embed, not the tooth_records rows themselves.
+      type VisitRef = { id: string; date: string; closed_at: string | null; created_at: string };
+      const rows = [...(data ?? [])].sort((a, b) => {
+        const va = a.visits as unknown as VisitRef;
+        const vb = b.visits as unknown as VisitRef;
+        return vb.date.localeCompare(va.date) || vb.created_at.localeCompare(va.created_at);
+      });
+      const next: ToothHistoryEntry[] = rows.map((row) => {
         // supabase-js embeds a many-to-one relationship (many tooth_records
         // rows -> one visit) as a single object, not an array — `visits`
         // here is genuinely one visit, not a list.

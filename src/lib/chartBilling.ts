@@ -202,7 +202,11 @@ const sameValues = (a: (number | null)[] | null | undefined, b: (number | null)[
 /** Billable chart changes per visit, newest visit first. `rows` = every
  *  tooth_records row of one patient. */
 export function detectChartWork(rows: ChartRecordRow[]): ChartVisitWork[] {
-  const ordered = [...rows].sort((a, b) => a.visitCreatedAt.localeCompare(b.visitCreatedAt));
+  // Visit id as a tie-break keeps each visit's rows together even when two
+  // visits share a created_at.
+  const ordered = [...rows].sort(
+    (a, b) => a.visitCreatedAt.localeCompare(b.visitCreatedAt) || a.visitId.localeCompare(b.visitId)
+  );
   const visits = new Map<string, ChartVisitWork>();
   const latest = new Map<string, ChartRecordRow>(); // fdi -> latest row from an earlier visit
   let i = 0;

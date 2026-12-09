@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { fetchAllRowsIn } from '../lib/fetchAllRows';
 import {
   detectChartWork,
   workItemKey,
@@ -44,18 +45,31 @@ type Row = Record<string, unknown>;
 export async function loadChartWork(patientIds: string[]): Promise<{ error?: string; byPatient?: Map<string, ChartBillingVisit[]> }> {
   const byPatient = new Map<string, ChartBillingVisit[]>();
   if (patientIds.length === 0) return { byPatient };
+  // Paged and batched: past PostgREST's 1000 rows, missing earlier rows would
+  // make existing teeth look like new work (code review round 8).
   const [recordsResult, performedResult] = await Promise.all([
-    supabase
-      .from('tooth_records')
-      .select('tooth_id, surfaces, endo, post, pockets_buccal, pockets_lingual, gum_margin_buccal, visit_id, visits!inner(patient_id, date, created_at, closed_at)')
-      .in('visits.patient_id', patientIds),
-    supabase.from('performed_services').select('id, patient_id, visit_id, tooth_fdi, trigger_key, service_id').in('patient_id', patientIds),
+    fetchAllRowsIn<Row>(patientIds, (batch, from, to) =>
+      supabase
+        .from('tooth_records')
+        .select('id, tooth_id, surfaces, endo, post, pockets_buccal, pockets_lingual, gum_margin_buccal, visit_id, visits!inner(patient_id, date, created_at, closed_at)')
+        .in('visits.patient_id', batch)
+        .order('id')
+        .range(from, to)
+    ),
+    fetchAllRowsIn<Row>(patientIds, (batch, from, to) =>
+      supabase
+        .from('performed_services')
+        .select('id, patient_id, visit_id, tooth_fdi, trigger_key, service_id')
+        .in('patient_id', batch)
+        .order('id')
+        .range(from, to)
+    ),
   ]);
   const failure = recordsResult.error ?? performedResult.error;
-  if (failure) return { error: failure.message };
+  if (failure) return { error: failure };
 
   const rowsByPatient = new Map<string, ChartRecordRow[]>();
-  for (const r of (recordsResult.data ?? []) as Row[]) {
+  for (const r of recordsResult.data) {
     const visit = r.visits as { patient_id: string; date: string; created_at: string; closed_at: string | null };
     const row: ChartRecordRow = {
       visitId: r.visit_id as string,
@@ -73,18 +87,22 @@ export async function loadChartWork(patientIds: string[]): Promise<{ error?: str
     rowsByPatient.set(visit.patient_id, [...(rowsByPatient.get(visit.patient_id) ?? []), row]);
   }
 
-  const performed = (performedResult.data ?? []) as Row[];
+  const performed = performedResult.data;
   const ids = performed.map((p) => p.id as string);
   const billed = new Map<string, { invoiceId: string; number: string | null }>();
   if (ids.length > 0) {
-    const { data: lines, error: linesError } = await supabase
-      .from('invoice_lines')
-      .select('performed_service_id, invoices!inner(id, number, kind, cancelled_at)')
-      .in('performed_service_id', ids)
-      .eq('invoices.kind', 'invoice')
-      .is('invoices.cancelled_at', null);
-    if (linesError) return { error: linesError.message };
-    for (const l of (lines ?? []) as Row[]) {
+    const { data: lines, error: linesError } = await fetchAllRowsIn<Row>(ids, (batch, from, to) =>
+      supabase
+        .from('invoice_lines')
+        .select('id, performed_service_id, invoices!inner(id, number, kind, cancelled_at)')
+        .in('performed_service_id', batch)
+        .eq('invoices.kind', 'invoice')
+        .is('invoices.cancelled_at', null)
+        .order('id')
+        .range(from, to)
+    );
+    if (linesError) return { error: linesError };
+    for (const l of lines) {
       const inv = l.invoices as { id: string; number: string | null };
       billed.set(l.performed_service_id as string, { invoiceId: inv.id, number: inv.number });
     }
