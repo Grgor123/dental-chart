@@ -441,20 +441,34 @@ export async function openScannedPackage(
   return { item: { ...item, status: 'open', roomId }, closed: (closed as number | null) ?? 0, wasReceived: !!inStock };
 }
 
-/** Marks a scanned single-use package (implant …) as used: from stock, or new. */
+/** How to take back useUpScannedPackage when recording the usage fails. */
+export type UseUpUndo = { kind: 'restore'; itemId: string; status: MaterialItem['status']; roomId: string | null } | { kind: 'delete'; itemId: string };
+
+/** Marks a scanned single-use package (implant …) as used: from stock, or new.
+ *  A package with a serial number that is already used up is refused — the
+ *  same implant can't be recorded twice (code review round 10). */
 export async function useUpScannedPackage(
   practiceId: string | null,
   product: MaterialProduct,
   scan: ParsedUdi,
   roomId: string | null
-): Promise<{ item?: MaterialItem; wasReceived?: boolean; error?: string }> {
+): Promise<{ item?: MaterialItem; wasReceived?: boolean; undo?: UseUpUndo; error?: string }> {
   if (!practiceId) return { error: 'Ordinacija ni bila najdena.' };
   const matches = await findStockPackages(product, scan);
   const existing = matches.find((m) => m.status === 'in_stock') ?? matches.find((m) => m.status === 'open');
   if (existing) {
     const { error } = await supabase.from('material_items').update({ status: 'used_up', room_id: roomId }).eq('id', existing.id);
     if (error) return { error: error.message };
-    return { item: existing, wasReceived: true };
+    return { item: existing, wasReceived: true, undo: { kind: 'restore', itemId: existing.id, status: existing.status, roomId: existing.roomId } };
+  }
+  if (scan.serial) {
+    let used = supabase.from('material_items').select('id').eq('product_id', product.id).eq('serial', scan.serial).eq('status', 'used_up');
+    used = scan.lot ? used.eq('lot', scan.lot) : used.is('lot', null);
+    const { data: usedUp, error: usedError } = await used.limit(1);
+    if (usedError) return { error: usedError.message };
+    if (usedUp && usedUp.length > 0) {
+      return { error: `Paket ${product.name}${scan.lot ? ` LOT ${scan.lot}` : ''}, SN ${scan.serial} je že porabljen — ni zabeležen še enkrat.` };
+    }
   }
   const { data, error } = await supabase
     .from('material_items')
@@ -462,7 +476,20 @@ export async function useUpScannedPackage(
     .select(ITEM_COLUMNS)
     .single();
   if (error) return { error: error.message };
-  return { item: toItem(data as unknown as ItemRow), wasReceived: false };
+  const item = toItem(data as unknown as ItemRow);
+  return { item, wasReceived: false, undo: { kind: 'delete', itemId: item.id } };
+}
+
+/** Takes back useUpScannedPackage when the usage couldn't be recorded, so the
+ *  package doesn't vanish from stock and recall without a patient. */
+export async function undoUseUp(undo: UseUpUndo): Promise<void> {
+  if (undo.kind === 'restore') {
+    await supabase.from('material_items').update({ status: undo.status, room_id: undo.roomId }).eq('id', undo.itemId);
+    return;
+  }
+  // A package made by this scan: back to in stock (only such may be deleted), then gone.
+  await supabase.from('material_items').update({ status: 'in_stock', room_id: null }).eq('id', undo.itemId);
+  await supabase.from('material_items').delete().eq('id', undo.itemId).eq('status', 'in_stock');
 }
 
 /** Opens a package already in stock (from the stock list, without scanning). */

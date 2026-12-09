@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type TouchEvent } from 'react';
-import { supabase } from '../lib/supabase';
+import { currentUserId } from '../hooks/useAuth';
 import { usePracticeContext } from '../contexts/PracticeContext';
 import { usePatients } from '../hooks/usePatients';
 import { isBookable, useTherapists, type Therapist } from '../hooks/useTherapists';
@@ -144,9 +144,8 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   useEffect(() => {
     if (ownTherapistId !== null || therapistsLoading) return;
     let cancelled = false;
-    supabase.auth.getSession().then(({ data }) => {
+    currentUserId().then((userId) => {
       if (cancelled) return;
-      const userId = data.session?.user.id;
       const own = therapists.find((t) => t.userId && t.userId === userId);
       const id = own?.id ?? therapists[0]?.id ?? '';
       setOwnTherapistId(id);
@@ -549,7 +548,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
           onCreatePatient={createPatient}
           onClose={() => setDraft(null)}
           onSave={async (fields) => {
-            if (!(await isSlotStillFree(fields.therapistId, fields.startsAt, fields.endsAt))) {
+            if (!(await isSlotStillFree(fields.therapistId, fields.startsAt, fields.endsAt, undefined, !fields.therapistId))) {
               return { error: 'Ta čas je že zaseden — izberite drugega.' };
             }
             const result = await range.createAppointment({

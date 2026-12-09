@@ -122,6 +122,12 @@ Deno.serve(async (req) => {
     if (!UUID.test(imageId)) return json({ error: 'bad_request' }, 400);
     const path = `${folder}/${imageId}.${ext}`;
     const thumbPath = `${folder}/${imageId}_thumb.jpg`;
+    // A retried "finish" (the first answer was lost) for an image already
+    // recorded: answer ok and touch nothing — the size / limit branches below
+    // would otherwise delete the recorded image's files (code review round 10).
+    const { data: recorded, error: recordedError } = await supabase.from('patient_images').select('id').eq('id', imageId).maybeSingle();
+    if (recordedError) return json({ error: 'save_failed' }, 500);
+    if (recorded) return json({ ok: true });
     const { data: files } = await supabase.storage.from(BUCKET).list(folder, { search: imageId, limit: 10 });
     const file = files?.find((f) => f.name === `${imageId}.${ext}`);
     if (!file) return json({ error: 'not_uploaded' }, 400);

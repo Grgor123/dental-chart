@@ -28,8 +28,9 @@ import { Card, MessageCard, ScanControls, mobileInput, mobileLabel, primaryButto
 // as Skladišče → Inventura (CountEditor.tsx), same rules: an article kept by
 // quantity counts +1 per scan (the number can be typed too), a packaged (UDI)
 // article's packages are found one by one by LOT / SN / expiry. Blind, like
-// the printed count sheet — the expected quantity isn't shown. Saved
-// automatically as a draft; "Potrdi inventuro" (booking the differences) is
+// the printed count sheet — the expected quantity isn't shown. NOT autosaved
+// (Gregor 2026-12-08): kept only by "Shrani in zapri", and leaving with
+// unsaved counts asks first; "Potrdi inventuro" (booking the differences) is
 // done on the computer.
 
 type ArticlesHook = ReturnType<typeof useArticles>;

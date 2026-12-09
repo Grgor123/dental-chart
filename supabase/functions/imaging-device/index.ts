@@ -99,11 +99,26 @@ function readDicom(bytes: Uint8Array): DicomInfo | null {
     return null;
   }
   const charsetRaw = (ds.string('x00080005') ?? '').split('\\').map((s) => s.trim()).filter(Boolean).pop() ?? '';
-  const decoder = new TextDecoder(CHARSETS[charsetRaw] ?? 'iso-8859-1');
+  // No character set declared: the standard says ASCII, but Windows imaging
+  // software often writes UTF-8 or CP1250 anyway — try UTF-8 strictly, then
+  // windows-1250, so "Šuštar" stays one name and still matches the patient
+  // (code review round 10). A declared set is used as declared.
+  const declared = CHARSETS[charsetRaw];
+  const decoder = new TextDecoder(declared ?? 'iso-8859-1');
+  const utf8 = new TextDecoder('utf-8', { fatal: true });
+  const cp1250 = new TextDecoder('windows-1250');
+  const decode = (bytes: Uint8Array): string => {
+    if (declared || !bytes.some((b) => b > 0x7f)) return decoder.decode(bytes);
+    try {
+      return utf8.decode(bytes);
+    } catch {
+      return cp1250.decode(bytes);
+    }
+  };
   const text = (tag: string): string | null => {
     const el = ds.elements[tag];
     if (!el || !el.length) return null;
-    const raw = decoder.decode(ds.byteArray.subarray(el.dataOffset, el.dataOffset + el.length));
+    const raw = decode(ds.byteArray.subarray(el.dataOffset, el.dataOffset + el.length));
     const value = raw.replace(/\0/g, '').trim();
     return value || null;
   };
@@ -247,8 +262,31 @@ Deno.serve(async (req) => {
   if (input.action === 'start') {
     const size = Number(input.size);
     if (!Number.isFinite(size) || size <= 0 || size > MAX_SIZE) return json({ error: 'too_large' }, 400);
-    const imageId = crypto.randomUUID();
-    const upload = await supabase.storage.from(BUCKET).createSignedUploadUrl(`${folder}/${imageId}.${ext}`);
+    // Helper 1.1+ sends the file's SHA-256 (fileKey): the same file always
+    // gets the same id and path, so a file re-sent after a lost answer (or a
+    // failed move to Poslano) is recognised instead of stored twice (code
+    // review round 10). Older helpers send none and get a random id.
+    const fileKey = typeof input.fileKey === 'string' && /^[0-9a-f]{64}$/.test(input.fileKey) ? input.fileKey : null;
+    let imageId = crypto.randomUUID();
+    if (fileKey) {
+      const h = await sha256Hex(`${device.id}:${fileKey}`);
+      imageId = `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${((parseInt(h[16], 16) & 0x3) | 0x8).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+      const path = `${folder}/${imageId}.${ext}`;
+      const [{ data: doneImage }, { data: doneInbox }] = await Promise.all([
+        supabase.from('patient_images').select('patient_id').eq('storage_path', path).maybeSingle(),
+        supabase.from('image_inbox').select('id').eq('storage_path', path).maybeSingle(),
+      ]);
+      if (doneImage || doneInbox) {
+        let patientName = '';
+        if (doneImage) {
+          const { data: p } = await supabase.from('patients').select('first_name, last_name').eq('id', (doneImage as { patient_id: string }).patient_id).maybeSingle();
+          if (p) patientName = fullName(p as PatientRow);
+        }
+        return json({ imageId, duplicate: true, target: doneImage ? 'duplicate' : 'inbox', patientName });
+      }
+    }
+    // upsert: a same-id upload that never got to "finish" may be redone.
+    const upload = await supabase.storage.from(BUCKET).createSignedUploadUrl(`${folder}/${imageId}.${ext}`, { upsert: true });
     if (upload.error || !upload.data) return json({ error: 'storage' }, 500);
     return json({ imageId, uploadUrl: upload.data.signedUrl });
   }

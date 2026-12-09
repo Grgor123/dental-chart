@@ -80,3 +80,10 @@ export function useAuth() {
     authLinkError: AUTH_LINK.error,
   };
 }
+
+/** The signed-in user's id (or null) — for pages that only need to know who
+ *  it is, without useAuth's session listener. */
+export async function currentUserId(): Promise<string | null> {
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user.id ?? null;
+}

@@ -175,7 +175,11 @@ export function CameraScanner({
           return;
         }
         const video = videoRef.current;
-        if (!video) return;
+        if (!video) {
+          // Nothing to show it in — release the camera, or it stays on.
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         const track = stream.getVideoTracks()[0];
         trackRef.current = track;
         let timer: number | null = null;

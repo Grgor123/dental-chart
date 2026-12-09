@@ -441,7 +441,16 @@ function digitalLinkToElementString(url: string): string | null {
   const start = parts.findIndex((p, i) => (p === '01' || p === '00' || p === '8006' || p === '8004') && i + 1 < parts.length);
   if (start === -1) return null;
   const pairs: [string, string][] = [];
-  for (let i = start; i + 1 < parts.length; i += 2) pairs.push([parts[i], decodeURIComponent(parts[i + 1])]);
+  // A damaged percent-escape (a misread QR) makes decodeURIComponent throw —
+  // the raw segment is kept then, so the scan is reported, not silently lost.
+  const decode = (v: string) => {
+    try {
+      return decodeURIComponent(v);
+    } catch {
+      return v;
+    }
+  };
+  for (let i = start; i + 1 < parts.length; i += 2) pairs.push([parts[i], decode(parts[i + 1])]);
   u.searchParams.forEach((value, key) => {
     if (/^\d{2,4}$/.test(key)) pairs.push([key, value]);
   });

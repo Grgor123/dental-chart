@@ -5943,6 +5943,32 @@ Gregor** (feature list row 121, sheet "To test"):
 - ServicePicker: arrows / Enter reach "Drugi izdajatelji"; split-bill email
   `{znesek}` = sum of the attached invoices; no `console.log` in the report job.
 
+**Round 10** (materials / MDR, the rest of the phone app, UDI / spreadsheet /
+DICOM readers, the X-ray helper; 10 fixes; `imaging-device` and
+`patient-image-upload` deployed, **PrevzemSlik.exe 1.1** rebuilt). **Not yet
+tested by Gregor** (feature list row 122, sheet "To test"). This was the last
+planned round — the whole code base has now been reviewed once:
+
+- Helper 1.1 sends `fileKey` (SHA-256 of the file) with "start"; the function
+  derives the image id from device + fileKey, answers `duplicate: true` for a
+  file already stored (patient or inbox) and uploads with `upsert` — a file
+  re-sent after a lost answer or a failed move to Poslano isn't stored twice.
+  Helpers 1.0 (no fileKey) keep a random id.
+- DICOM text without (0008,0005): UTF-8 (strict), else windows-1250 — names
+  with č/š/ž match the waiting patient again.
+- `patient-image-upload` "finish": an already recorded image answers ok before
+  the size / limit branches (they deleted its files on a retry).
+- `useUpScannedPackage` refuses a used-up package with the same SN and returns
+  `undo`; MaterialsPanel calls `undoUseUp()` when recording the usage fails.
+- Phone booking: `isSlotStillFree(…, !fields.therapistId)` for "Nedodeljen";
+  the page's session read moved to `currentUserId()` in `useAuth.ts`.
+- Digital Link: a bad percent-escape keeps the raw segment; the camera stops
+  its stream when no video element is there; CountMode's comment says "not
+  autosaved".
+- **Gotcha found here:** PowerShell 5.1 `Get-Content` reads a BOM-less UTF-8
+  file as ANSI — editing `PrevzemSlik.cs` that way garbled every č/š/ž. Edit
+  it with the Edit tool / node, never Get-Content + Set-Content.
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6986,7 +7012,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-09, later (code review round 9 — invoices, predračun, consent / plan emails, 10 fixes, 4 functions deployed; rounds so far: 9, 84 fixes; see "Code review 2026-12-08").*
+*Last updated: 2026-12-09, evening (code review round 10 — materials, phone app, readers, X-ray helper 1.1; 10 rounds, 94 fixes — the whole code base reviewed once; see "Code review 2026-12-08").*
+
+*Previous entry: 2026-12-09, later (code review round 9 — invoices, predračun, consent / plan emails, 10 fixes, 4 functions deployed; rounds so far: 9, 84 fixes; see "Code review 2026-12-08").*
 
 *Previous entry: 2026-12-09 (code review round 8 — chart and clinical screens, 9 fixes, app only).*
 

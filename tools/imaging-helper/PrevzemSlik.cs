@@ -31,14 +31,14 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Prevzem slik")]
 [assembly: AssemblyProduct("Prevzem slik")]
 [assembly: AssemblyDescription("Prenos rentgenskih posnetkov v kartoteko")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace PrevzemSlik
 {
     static class Program
     {
-        public const string Version = "1.0";
+        public const string Version = "1.1";
 
         [STAThread]
         static void Main()
@@ -404,8 +404,22 @@ namespace PrevzemSlik
             start["fileName"] = name;
             start["size"] = bytes.LongLength;
             start["isDicom"] = dicom;
+            // The file's fingerprint: the server gives the same file the same
+            // id, so a re-send after a lost answer isn't stored twice (1.1).
+            start["fileKey"] = Sha256Hex(bytes);
             var started = api.Call(start);
             var imageId = (string)started["imageId"];
+            object dup;
+            if (started.TryGetValue("duplicate", out dup) && dup is bool && (bool)dup)
+            {
+                object t, n;
+                return new UploadResult
+                {
+                    FileName = name,
+                    Target = started.TryGetValue("target", out t) && t != null ? t.ToString() : "duplicate",
+                    PatientName = started.TryGetValue("patientName", out n) && n != null ? n.ToString() : ""
+                };
+            }
             string mime;
             if (dicom) mime = "application/dicom";
             else if (!Mime.TryGetValue(ext, out mime)) mime = "application/octet-stream";
@@ -422,6 +436,17 @@ namespace PrevzemSlik
             result.Target = done.TryGetValue("target", out v) && v != null ? v.ToString() : "";
             result.PatientName = done.TryGetValue("patientName", out v) && v != null ? v.ToString() : "";
             return result;
+        }
+
+        static string Sha256Hex(byte[] bytes)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var hash = sha.ComputeHash(bytes);
+                var sb = new StringBuilder(hash.Length * 2);
+                foreach (var b in hash) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
         }
 
         /// Moves a sent file to <folder>\Poslano\<date>\, keeping its name.

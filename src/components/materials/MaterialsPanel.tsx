@@ -12,6 +12,7 @@ import {
   useMaterialStock,
   useMyRoomId,
   useUpScannedPackage,
+  undoUseUp,
   type MaterialItem,
   type MaterialProduct,
   type MaterialUsage,
@@ -89,15 +90,16 @@ export function MaterialsPanel({
   const current = usages.filter((u) => u.visitId === visitId);
   const earlier = usages.filter((u) => u.visitId !== visitId);
 
-  async function record(item: MaterialItem, message?: string) {
-    if (!visitId) return;
+  async function record(item: MaterialItem, message?: string): Promise<boolean> {
+    if (!visitId) return false;
     const result = await addUsageFromItem(visitId, item, selectedTeeth, roomId);
     if (result.error) {
       setError(result.error);
-      return;
+      return false;
     }
     setError(null);
     setNotice(message ?? `✓ Zabeleženo: ${item.productName}${item.lot ? ` — LOT ${item.lot}` : ''} · ${teethLabel(selectedTeeth)}`);
+    return true;
   }
 
   /** A scan accepted (named, warnings confirmed): open it here, or use it up. */
@@ -108,10 +110,12 @@ export function MaterialsPanel({
         setError(r.error ?? 'Paketa ni mogoče zabeležiti.');
         return;
       }
-      await record(
+      const recorded = await record(
         { ...r.item, productName: product.name },
         `✓ Zabeleženo: ${product.name}${scan.lot ? ` — LOT ${scan.lot}` : ''}${scan.serial ? `, SN ${scan.serial}` : ''} · ${teethLabel(selectedTeeth)}${r.wasReceived ? '' : ' (paket ni bil prevzet na zalogo — dodan zdaj)'}`,
       );
+      // Not recorded (e.g. the visit was just signed): the package goes back.
+      if (!recorded && r.undo) await undoUseUp(r.undo);
       return;
     }
     const r = await openScannedPackage(practiceId, product, scan, roomId);
