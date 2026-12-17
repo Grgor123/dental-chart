@@ -6314,6 +6314,11 @@ asked.
   per email address** (`MAX_FUTURE_BOOKINGS`, checked before the code and at
   booking). The form (`docs/online-booking.html`) shows the code step; the
   function and the form must go live together.
+- **No small gaps** (Gregor 2026-12-17): an offered time either starts / ends
+  exactly at another appointment or the edge of the working hours, or leaves
+  at least 30 minutes free (,  in );
+  the times right after an appointment and right before the next one are
+  offered even off the step grid. Staff bookings are not affected.
 - **Protection**: Turnstile on the details step when `TURNSTILE_SITE_KEY` /
   `TURNSTILE_SECRET_KEY` are set (set on the dev project 2026-12-08 — widget
   "Spletno naročanje" in Gregor's Cloudflare account, hostnames

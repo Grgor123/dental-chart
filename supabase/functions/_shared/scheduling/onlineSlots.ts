@@ -62,7 +62,14 @@ export interface Slot {
   therapistIds: string[];
 }
 
-/** Every slot start on the step grid, from `earliestMs` to the end of
+/** A free stretch left next to an online booking is either none (the visit
+ *  starts / ends exactly at another appointment or the edge of the working
+ *  hours) or at least this long — never a 15-minute hole nobody can use
+ *  (Gregor 2026-12-17). */
+export const MIN_GAP_MIN = 30;
+
+/** Every slot start on the step grid (plus the times right after an
+ *  appointment and right before the next one), from `earliestMs` to the end of
  *  `lastDate`, where one of the therapists has `durationMin` free inside
  *  their bookable hours. Therapists are given in preference order. */
 export function onlineSlots(args: {
@@ -79,12 +86,22 @@ export function onlineSlots(args: {
   for (let date = toLocal(earliestMs).date; date <= lastDate; date = addDaysIso(date, 1)) {
     for (const t of therapists) {
       for (const period of bookableHours(t.schedule, date, practice).periods) {
+        const periodStart = fromLocal({ date, min: period.startMin }).getTime();
+        const periodEnd = fromLocal({ date, min: period.endMin }).getTime();
+        const candidates = new Set<number>();
         const first = Math.ceil(period.startMin / stepMin) * stepMin;
-        for (let min = first; min + durationMin <= period.endMin; min += stepMin) {
-          const start = fromLocal({ date, min }).getTime();
-          if (start < earliestMs) continue;
+        for (let min = first; min + durationMin <= period.endMin; min += stepMin) candidates.add(fromLocal({ date, min }).getTime());
+        // Off-grid times that close a gap exactly: right after an appointment,
+        // or ending right when the next one starts.
+        for (const b of t.busy) {
+          candidates.add(b.end);
+          candidates.add(b.start - durationMs);
+        }
+        for (const start of candidates) {
           const end = start + durationMs;
+          if (start < earliestMs || start < periodStart || end > periodEnd) continue;
           if (t.busy.some((b) => b.start < end && start < b.end)) continue;
+          if (!gapsOk(start, end, periodStart, periodEnd, t.busy)) continue;
           const list = slots.get(start) ?? [];
           if (!list.includes(t.id)) list.push(t.id);
           slots.set(start, list);
@@ -98,4 +115,16 @@ export function onlineSlots(args: {
       start: new Date(start),
       therapistIds: therapists.map((t) => t.id).filter((id) => ids.includes(id)),
     }));
+}
+
+function gapsOk(start: number, end: number, periodStart: number, periodEnd: number, busy: { start: number; end: number }[]): boolean {
+  let prev = periodStart;
+  let next = periodEnd;
+  for (const b of busy) {
+    if (b.end <= start && b.end > prev) prev = b.end;
+    if (b.start >= end && b.start < next) next = b.start;
+  }
+  const min = MIN_GAP_MIN * 60000;
+  const ok = (gap: number) => gap === 0 || gap >= min;
+  return ok(start - prev) && ok(next - end);
 }
