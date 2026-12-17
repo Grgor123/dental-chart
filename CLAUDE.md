@@ -5976,7 +5976,7 @@ Changes from testing: a visit's history lists only what it changed
 window); an issued bill invoice's pill opens that invoice; predračun quantity
 reverts when emptied, an empty never-sent draft is deleted on "Zapri
 predračun", PDF columns fixed; "Predlogi s karte" greys a suggestion already on
-an invoice ("zaračunano na … / že na osnutku računa — popravite karto").
+an invoice ("zaračunano na … / že na osnutku računa — popravite karto"). Perio typing now walks a whole row across the midline (18 → 28, 48 → 38) instead of stopping at the end of a quadrant; voice "zob 54 bukalno" on a milk / unerupted / impacted tooth is refused at once. Groups E–H: see the sheet.
 
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it

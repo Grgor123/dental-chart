@@ -30,7 +30,7 @@ export type VoiceCommand =
   | { kind: 'undo'; label: string }
   | { kind: 'stop'; label: string }
   /** Shown in the panel; changes nothing ("23 bukalno — povejte globine"). */
-  | { kind: 'info'; label: string }
+  | { kind: 'info'; label: string; /** the tooth waiting for perio numbers */ perioFdi?: string }
   /** "22 ni več krvavitve": clear bleeding at these points on these sides. */
   | { kind: 'noBleeding'; fdi: string; sides: PerioSide[]; points: Triple<boolean>; label: string };
 
@@ -707,7 +707,7 @@ export function parseVoiceCommand(
       while (k < tokens.length && (isFiller(tokens[k].word) || TOOTH_WORD.has(tokens[k].word) || tokens[k].word === '|')) k++;
       const { values, next } = readValues(k);
       if (values.length === 0) {
-        commands.push({ kind: 'info', label: `${last} recesija — povejte milimetre` });
+        commands.push({ kind: 'info', label: `${last} recesija — povejte milimetre`, perioFdi: last });
         ctx = { ...ctx, pendingRecession: last };
         i = k;
         continue;
@@ -841,7 +841,7 @@ export function parseVoiceCommand(
         const rest = tokens.slice(i + 1).map((t) => t.word);
         if (!rest.some((x) => baseStatus(x) || PLANNED.has(x) || EXISTING.has(x))) {
           ctx = { ...ctx, lastPerio: { fdi: last, side, pending: true } };
-          commands.push({ kind: 'info', label: `${last} ${side === 'buccal' ? 'bukalno' : 'lingvalno'} — povejte globine` });
+          commands.push({ kind: 'info', label: `${last} ${side === 'buccal' ? 'bukalno' : 'lingvalno'} — povejte globine`, perioFdi: last });
           findingDone();
           i++;
           continue;

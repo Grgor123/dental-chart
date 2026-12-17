@@ -329,6 +329,13 @@ export function useVoiceChartEntry({ maps, setters, isWholeToothStatus, onSelect
         continue;
       }
       if (cmd.kind === 'info') {
+        // "zob 54 bukalno" on a milk / unerupted / impacted tooth: refuse at
+        // once instead of asking for depths that would be refused anyway.
+        if (cmd.perioFdi && noPerio(cmd.perioFdi)) {
+          unknown.push(`zob ${cmd.perioFdi}: brez meritev žepkov (mlečni, neizrasel ali impaktiran zob) — nič ni vneseno`);
+          contextRef.current = { ...contextRef.current, lastPerio: null };
+          continue;
+        }
         applied.push(cmd.label);
         continue;
       }

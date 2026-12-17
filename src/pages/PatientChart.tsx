@@ -50,20 +50,15 @@ import { APPOINTMENT_STATUS_META } from '../lib/appointmentStatus';
 import { SendMessageBox } from '../components/messages/SendMessageBox';
 import type { Surface, ToothStatus, EndoStage, PocketDepths, GumMargin, BleedingPoints } from '../types/dental';
 
-// Every quadrant's own FDI order, left-to-right as displayed — the same
-// arrays DentalChart.tsx builds the whole chart from. Used only to walk
-// "the next point" during perio entry (advancePerioPoint below); auto-
-// advance never crosses a quadrant boundary (see its own comment).
-const QUADRANTS: readonly (readonly string[])[] = [UPPER_LEFT, UPPER_RIGHT, LOWER_LEFT, LOWER_RIGHT];
-
-// Each arch's two quadrants combined, left-to-right as displayed — used
-// only by handleCreateBridge's own boundary check below. A bridge CAN span
+// Each arch's two quadrants combined, left-to-right as displayed — used by
+// handleCreateBridge's boundary check below and by perio auto-advance
+// (advancePerioPoint), which walks one row across the midline, 18 → 28 /
+// 48 → 38, as a periodontal exam is done (Gregor 2026-12-17; it used to stop
+// at the end of each quadrant). A bridge CAN span
 // both quadrants of one arch (crossing the midline, e.g. 44 all the way to
 // 31 — a real clinical case, per Monika's explicit correction of an
 // earlier same-quadrant-only rule), but never crosses between the upper
-// and lower arch, which isn't a bridge at all. Deliberately separate from
-// QUADRANTS above, which stays per-quadrant for perio auto-advance — the
-// two checks have different boundaries on purpose.
+// and lower arch, which isn't a bridge at all.
 const ARCHES: readonly (readonly string[])[] = [
   [...UPPER_LEFT, ...UPPER_RIGHT],
   [...LOWER_LEFT, ...LOWER_RIGHT],
@@ -948,21 +943,17 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     });
   }
 
-  function quadrantOf(fdi: string): readonly string[] | undefined {
-    return QUADRANTS.find((q) => q.includes(fdi));
-  }
-
   function advancePerioPoint(point: PerioPoint): PerioPoint | null {
     if (point.index < 2) return { ...point, index: (point.index + 1) as 0 | 1 | 2 };
-    const quadrant = quadrantOf(point.fdi);
-    if (!quadrant) return null;
+    const row = ARCHES.find((a) => a.includes(point.fdi));
+    if (!row) return null;
     // Skip positions with nothing to probe — the same rule the rows use for
     // their own points (PocketDepthRow / PerioGraphRow): a milk tooth or a
     // not-yet-erupted permanent tooth at that position, or an impacted tooth.
     // Otherwise the next digits would be saved to a tooth that isn't drawn.
     const probeable = (fdi: string) =>
       dentition[fdi] == null && !TOOTH_META[fdi]?.deciduous && surfacesByFdi[fdi]?.all !== 'impacted';
-    const nextFdi = quadrant.slice(quadrant.indexOf(point.fdi) + 1).find(probeable);
+    const nextFdi = row.slice(row.indexOf(point.fdi) + 1).find(probeable);
     if (!nextFdi) return null;
     return point.kind === 'pocket' ? { kind: 'pocket', fdi: nextFdi, surface: point.surface, index: 0 } : { kind: 'gum', fdi: nextFdi, index: 0 };
   }
