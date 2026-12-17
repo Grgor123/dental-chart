@@ -1812,12 +1812,14 @@ entry matters far more here than for painting an occasional status.
   right now" reads consistently across the whole app. Typing `0`–`9`
   while a point is focused sets that value and **auto-advances** —
   mesial → mid → distal → the next tooth's mesial point — via
-  `advancePerioPoint()` (`PatientChart.tsx`), walking the *same* quadrant
-  + surface/kind the current point belongs to (`UPPER_LEFT`/
-  `UPPER_RIGHT`/`LOWER_LEFT`/`LOWER_RIGHT`, `toothMeta.ts`). Deliberately
-  stops at the end of a quadrant's row (clears focus) rather than
-  crossing into a sibling row — PD buccal → PD lingual, or across
-  arches — a fresh click starts the next row. Single digit only for
+  `advancePerioPoint()` (`PatientChart.tsx`), walking the *same* arch row
+  + surface/kind the current point belongs to — **across the midline**
+  (18 → … → 11 → 21 → … → 28, 48 → … → 38; `ARCHES`, Gregor 2026-12-17 —
+  it used to stop at the end of each quadrant), skipping teeth that can't
+  be probed (milk tooth shown, unerupted, impacted). It stops at the end
+  of the row (clears focus) and never jumps to the other surface row
+  (PD buccal → PD lingual) or the other arch — a fresh click starts the
+  next row. Single digit only for
   now: real probing depths are almost always single-digit, and the
   visible circle only has room for one character anyway; a two-digit UI
   is future work, not a data-model change.
