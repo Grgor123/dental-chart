@@ -36,3 +36,36 @@ export function describeToothRecord(entry: ToothRecordFields, fdi: string): stri
   if (entry.notes) lines.push(`Opomba: ${entry.notes}`);
   return lines;
 }
+
+/**
+ * What ONE visit changed on a tooth: a visit saves the whole tooth (every
+ * surface it has), so listing the row itself repeats findings from earlier
+ * visits under today's date (Gregor, 2026-12-17: "the 3 blue dots were from
+ * previous visits"). Compares the row with the same tooth's latest row from
+ * an EARLIER visit (`previous`; null = the tooth's first record, which lists
+ * everything) and names only what is new, changed or removed.
+ */
+export function describeToothChange(entry: ToothRecordFields, previous: ToothRecordFields | null, fdi: string): string[] {
+  if (!previous) return describeToothRecord(entry, fdi);
+  const lines: string[] = [];
+  const label = (s: ToothStatus) => STATUS_STYLES[s].label;
+  const now = entry.surfaces ?? {};
+  const before = previous.surfaces ?? {};
+  if (now.all !== before.all) {
+    lines.push(now.all ? `Cel zob: ${label(now.all)}` : `Cel zob: odstranjeno (prej ${label(before.all as ToothStatus)})`);
+  }
+  const keys = new Set([...Object.keys(now), ...Object.keys(before)].filter((k) => k !== 'all')) as Set<Surface>;
+  for (const surface of keys) {
+    const a = now[surface];
+    const b = before[surface];
+    if (a === b) continue;
+    const name = surfaceLabel(TOOTH_META[fdi].type, surface);
+    lines.push(a ? `${name}: ${label(a)}` : `${name}: odstranjeno (prej ${label(b as ToothStatus)})`);
+  }
+  if (entry.post !== previous.post) lines.push(entry.post ? 'Zobni zatiček' : 'Zobni zatiček odstranjen');
+  if (entry.endo !== previous.endo) {
+    lines.push(entry.endo ? ENDO_STAGE_LABELS[entry.endo] : `${ENDO_STAGE_LABELS[previous.endo as EndoStage]} — odstranjeno`);
+  }
+  if ((entry.notes ?? '') !== (previous.notes ?? '') && entry.notes) lines.push(`Opomba: ${entry.notes}`);
+  return lines;
+}

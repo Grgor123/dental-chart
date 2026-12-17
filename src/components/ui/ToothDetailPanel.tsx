@@ -4,7 +4,6 @@ import { TOOTH_META, surfaceLabel } from '../../data/toothMeta';
 import { STATUS_STYLES } from '../../data/statusStyles';
 import { statusFor, hidesSurfaceDetail } from '../chart/ToothTopView';
 import { useToothHistory } from '../../hooks/useToothHistory';
-import { describeToothRecord } from '../../lib/describeToothRecord';
 import { SurfaceChip } from './SurfaceChip';
 import { StatusPicker } from './StatusPicker';
 
@@ -195,7 +194,7 @@ function ToothHistoryTab({ patientId, fdi }: { patientId: string; fdi: string })
   return (
     <ul className="flex flex-col gap-2">
       {entries.map((entry, i) => {
-        const lines = describeToothRecord(entry, entry.toothId);
+        const lines = entry.lines;
         return (
           <li key={i} className="rounded-md bg-[#e7e7e7] p-3">
             <div className="flex items-baseline gap-2">

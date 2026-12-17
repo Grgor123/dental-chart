@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { TOOTH_META, deciduousAt } from '../data/toothMeta';
 import type { SurfaceMap, EndoStage } from '../types/dental';
+import { describeToothChange } from '../lib/describeToothRecord';
 
 // One tooth_records row for this tooth, from one of this patient's visits —
 // "everything ever done to it, in order," per CLAUDE.md's "Visit lifecycle"
@@ -23,6 +24,9 @@ export interface ToothHistoryEntry {
   post: boolean;
   endo: EndoStage | null;
   notes: string | null;
+  /** What THIS visit changed on the tooth (describeToothChange against the
+      same tooth's previous record) — not everything the row holds. */
+  lines: string[];
 }
 
 // Loads every recorded finding for ONE tooth across ALL of a patient's
@@ -77,7 +81,7 @@ export function useToothHistory(patientId: string, fdi: string) {
         const vb = b.visits as unknown as VisitRef;
         return vb.date.localeCompare(va.date) || vb.created_at.localeCompare(va.created_at);
       });
-      const next: ToothHistoryEntry[] = rows.map((row) => {
+      const mapped = rows.map((row) => {
         // supabase-js embeds a many-to-one relationship (many tooth_records
         // rows -> one visit) as a single object, not an array — `visits`
         // here is genuinely one visit, not a list.
@@ -91,7 +95,14 @@ export function useToothHistory(patientId: string, fdi: string) {
           post: !!row.post,
           endo: (row.endo as EndoStage | null) ?? null,
           notes: (row.notes as string | null) ?? null,
+          lines: [] as string[],
         };
+      });
+      // rows are newest first: a record's "previous" is the next older one
+      // of the same tooth number.
+      const next: ToothHistoryEntry[] = mapped.map((entry, i) => {
+        const previous = mapped.slice(i + 1).find((e) => e.toothId === entry.toothId) ?? null;
+        return { ...entry, lines: describeToothChange(entry, previous, entry.toothId) };
       });
       setEntries(next);
       setLoading(false);

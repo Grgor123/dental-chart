@@ -6,6 +6,7 @@ import { usePriceList, type Service } from '../../hooks/usePriceList';
 import { useInvoiceSettings } from '../../hooks/useInvoiceSettings';
 import { useZzzsSetting } from '../../hooks/useZzzs';
 import { logPatientAccess } from '../../hooks/useAuditLog';
+import { loadInvoicedToothServices, type InvoicedToothService } from '../../hooks/useTreatmentPlans';
 import {
   PLAN_STATUS_LABELS,
   itemTotal,
@@ -162,6 +163,18 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
 
   const target = draft?.variants.find((v) => v.id === targetVariantId) ?? draft?.variants[0] ?? null;
   const marks = useMemo(() => plannedMarksFromChart(surfacesByFdi, endoByFdi), [surfacesByFdi, endoByFdi]);
+  // Services already invoiced for a tooth: such a suggestion is shown greyed
+  // with the invoice — the chart likely wasn't updated after the treatment.
+  const [invoiced, setInvoiced] = useState<InvoicedToothService[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    loadInvoicedToothServices(patientId).then((list) => {
+      if (!cancelled) setInvoiced(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [patientId]);
 
   async function print() {
     if (!(await save()) || !plan || !draft) return;
@@ -213,7 +226,12 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
         <button
           type="button"
           onClick={async () => {
-            if (await save()) onClose();
+            if (!(await save())) return;
+            // A draft that was never sent and holds no items isn't kept
+            // (Gregor 2026-12-17: an empty "Osnutek" stayed in the list).
+            const empty = !!draft && draft.variants.every((v) => v.items.length === 0);
+            if (editable && !plan.sentAt && empty) await deletePlan();
+            onClose();
           }}
           className="rounded-full border border-[var(--ink,#1c2624)] px-3 py-1 text-xs font-semibold hover:border-[var(--accent,#2e6e62)] hover:text-[var(--accent,#2e6e62)]"
         >
@@ -281,10 +299,17 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
                 const options = servicesForMark(mark, services, links, zzzs.enabled);
                 const onPlan = !!target?.items.some((i) => i.toothFdi === mark.fdi && options.some((o) => o.id === i.serviceId));
                 const chosen = options.find((o) => o.id === pickFor[mark.key]) ?? options[0];
+                const billed = invoiced.find((b) => b.teeth.includes(mark.fdi) && options.some((o) => o.id === b.serviceId));
                 return (
-                  <li key={mark.key} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                  <li key={mark.key} className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${billed && !onPlan ? 'opacity-60' : ''}`}>
                     <span className="min-w-[150px]">
                       <span className="font-semibold">Zob {mark.fdi}</span> — {mark.label}
+                      {billed && !onPlan && (
+                        <span className="block text-xs text-[#8a5a00]">
+                          {billed.draft ? 'že na osnutku računa' : `zaračunano na ${billed.number ?? 'računu'}`}
+                          {!billed.draft && billed.serviceDate ? ` (${shortDate(billed.serviceDate)})` : ''} — popravite karto
+                        </span>
+                      )}
                     </span>
                     {onPlan ? (
                       <span className="text-xs text-[var(--accent,#2e6e62)]">✓ na predračunu</span>
@@ -421,7 +446,13 @@ export function TreatmentPlanPanel({ planId, patientId, patientLabel, patientEma
                         <input
                           key={`q-${item.id}-${item.quantity}`}
                           defaultValue={String(item.quantity).replace('.', ',')}
-                          onBlur={(e) => changeItem(variant.id, item.id, { quantity: Math.max(parseNumber(e.target.value), 0) })}
+                          onBlur={(e) => {
+                            // An emptied or invalid quantity goes back to the old one
+                            // (0 or less makes no sense on a predračun — Gregor 2026-12-17).
+                            const q = Math.round(Number(e.target.value.trim().replace(',', '.')) * 100) / 100;
+                            if (Number.isFinite(q) && q > 0) changeItem(variant.id, item.id, { quantity: q });
+                            else e.target.value = String(item.quantity).replace('.', ',');
+                          }}
                           inputMode="decimal"
                           className={CELL + ' text-right'}
                         />

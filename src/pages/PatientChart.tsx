@@ -44,7 +44,6 @@ import { invoiceState, useInvoiceList } from '../hooks/useInvoices';
 import { formatDate, formatEur } from '../../supabase/functions/_shared/invoice/render';
 import { contactDifferences, HealthBanner, HealthQuestionnaireModal } from '../components/questionnaire/HealthQuestionnaire';
 import type { ContactData } from '../../supabase/functions/_shared/questionnaire';
-import { describeToothRecord } from '../lib/describeToothRecord';
 import { MaterialsPanel } from '../components/materials/MaterialsPanel';
 import { materialLabel, useMaterialSettings, usePatientMaterials } from '../hooks/useMaterials';
 import { APPOINTMENT_STATUS_META } from '../lib/appointmentStatus';
@@ -2496,7 +2495,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
 
 // "Storitve po zobeh" tab (Frame 7) — a quick, read-only glance at one
 // tooth's real chronological history, using the same useToothHistory.ts
-// hook and describeToothRecord() formatting ToothDetailPanel.tsx's own
+// hook and its per-visit change lines (describeToothChange) as ToothDetailPanel.tsx's own
 // "Zgodovina" tab uses, so the two can never disagree. Deliberately a
 // separate component (not inlined in the parent's JSX) so the hook only
 // ever runs while this tab is actually the one being looked at.
@@ -2506,7 +2505,7 @@ function StoritvePoZobehTab({ patientId, fdi }: { patientId: string; fdi: string
   if (error) return <p className="text-sm text-[var(--danger,#b3261e)]">Napaka pri nalaganju: {error}</p>;
 
   const rows = entries.flatMap((entry) =>
-    describeToothRecord(entry, entry.toothId).map((line) => ({ date: entry.date, line: entry.toothId !== fdi ? `zob ${entry.toothId}: ${line}` : line }))
+    entry.lines.map((line) => ({ date: entry.date, line: entry.toothId !== fdi ? `zob ${entry.toothId}: ${line}` : line }))
   );
   if (rows.length === 0) {
     return <p className="text-sm italic text-[var(--muted,#6f7c79)]">Ni zabeleženih storitev za ta zob.</p>;

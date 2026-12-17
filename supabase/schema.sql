@@ -3420,7 +3420,7 @@ create index online_booking_consents_practice_idx on public.online_booking_conse
 create table public.online_booking_attempts (
   id bigint generated always as identity primary key,
   ip_hash text not null,
-  kind text not null check (kind in ('slots', 'book')),
+  kind text not null check (kind in ('slots', 'book', 'code_send', 'code_check')), -- 089: email code
   created_at timestamptz not null default now()
 );
 create index online_booking_attempts_ip_idx on public.online_booking_attempts(ip_hash, created_at);

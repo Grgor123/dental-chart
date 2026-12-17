@@ -7,7 +7,11 @@
 //                                    Turnstile site key (or { enabled: false })
 //   POST { action: 'slots', k, visitTypeId, firstName, lastName, phone, email,
 //          consent, turnstileToken }
+//        -> emails a 6-digit code; returns a signed `pending` token
+//   POST { action: 'verify', k, pending, code }
 //        -> free start times + a signed `session` for the booking step
+//   POST { action: 'resend', k, pending }   -> a new code, a new `pending`
+//   POST { action: 'slots', k, session }    -> the free times again
 //   POST { action: 'book', k, session, start, note }
 //        -> books it; 409 if the time was just taken
 //
@@ -17,8 +21,11 @@
 // is free — the earliest times come first, so the earliest free therapist.
 // A new patient gets a record without a birth date (source 'online').
 // Protection: Cloudflare Turnstile on the details step (when
-// TURNSTILE_SECRET_KEY is set), a per-IP rate limit, and the database trigger
-// check_appointment_hours that refuses online bookings outside clinic hours.
+// TURNSTILE_SECRET_KEY is set), a code emailed to the address given (proves
+// it is the patient's own — Gregor 2026-12-17; 10 minutes, 5 tries), at most
+// MAX_FUTURE_BOOKINGS future online bookings per email address, per-IP rate
+// limits, and the database trigger check_appointment_hours that refuses
+// online bookings outside clinic hours.
 //
 // Deploy: supabase functions deploy online-booking --no-verify-jwt
 // Secrets (optional, both or neither): TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY
@@ -26,6 +33,8 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import { parsePhoneNumberFromString } from 'npm:libphonenumber-js@1.13.12/min';
 import { timeToMin, type ClosedDay, type PracticeSchedule, type Schedule, type WeekParity, type AbsenceReason } from '../_shared/scheduling/workingHours.ts';
 import { addDaysIso, onlineSlots, toLocal } from '../_shared/scheduling/onlineSlots.ts';
+import { resolveSenderIdentity, sendEmail } from '../_shared/email/send.ts';
+import { renderPlainEmail } from '../_shared/email/templates.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -34,7 +43,10 @@ const TURNSTILE_SECRET_KEY = Deno.env.get('TURNSTILE_SECRET_KEY') ?? '';
 const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 
 const SESSION_MINUTES = 30;
-const LIMITS = { slots: 30, book: 5 }; // per IP per hour
+const LIMITS = { slots: 30, book: 5, code_send: 6, code_check: 20 }; // per IP per hour
+const CODE_MINUTES = 10;
+const CODE_TRIES = 5; // per code
+const MAX_FUTURE_BOOKINGS = 2; // per email address
 const DEFAULT_CONSENT =
   'Strinjam se, da {ordinacija} shrani moje podatke v skladu z izjavo o zasebnosti in jih uporablja za obveščanje o terminih in komunikacijo, povezano z obiskom.';
 
@@ -108,7 +120,9 @@ function cleanContact(input: Record<string, unknown>): Contact | string {
   return contact;
 }
 
-async function rateLimited(ipHash: string, kind: 'slots' | 'book'): Promise<boolean> {
+type AttemptKind = keyof typeof LIMITS;
+
+async function rateLimited(ipHash: string, kind: AttemptKind): Promise<boolean> {
   const since = new Date(Date.now() - 3600_000).toISOString();
   const { count } = await supabase
     .from('online_booking_attempts')
@@ -352,11 +366,16 @@ async function freeSlots(settings: Settings, p: Plan) {
 // ---- session (proves the details step passed Turnstile) ---------------------
 
 interface Session {
+  /** 'session' = the email was verified, may book; 'pending' = waiting for the code. */
+  kind: 'session' | 'pending';
   k: string;
   visitTypeId: string;
   contact: Contact;
   consentText: string;
   exp: number;
+  /** pending only: a random id + HMAC of (id, code) — the code itself is never in the token. */
+  nonce?: string;
+  codeHash?: string;
 }
 
 async function signSession(s: Session): Promise<string> {
@@ -364,17 +383,74 @@ async function signSession(s: Session): Promise<string> {
   return `${body}.${await hmac(body)}`;
 }
 
-async function readSession(token: unknown, k: string): Promise<Session | null> {
+async function readToken(token: unknown, k: string, kind: Session['kind']): Promise<Session | null> {
   if (typeof token !== 'string') return null;
   const [body, sig] = token.split('.');
   if (!body || !sig || (await hmac(body)) !== sig) return null;
   try {
     const s = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as Session;
-    return s.k === k && s.exp > Date.now() ? s : null;
+    // A session from before the email code (no kind) can't book any more.
+    return s.kind === kind && s.k === k && s.exp > Date.now() ? s : null;
   } catch {
     return null;
   }
 }
+
+const readSession = (token: unknown, k: string) => readToken(token, k, 'session');
+
+// ---- email code ---------------------------------------------------------------
+
+function newCode(): string {
+  const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
+  return String(n).padStart(6, '0');
+}
+
+/** Emails the code and returns the pending token for it. */
+async function sendCode(settings: Settings, base: Omit<Session, 'kind' | 'exp' | 'nonce' | 'codeHash'>): Promise<string> {
+  const code = newCode();
+  const nonce = crypto.randomUUID();
+  const { data: practice } = await supabase
+    .from('practices')
+    .select('name, contact_email, email_sending_mode, custom_domain, custom_domain_sender_local_part, custom_domain_verified')
+    .eq('id', settings.practice_id)
+    .single();
+  if (!practice) throw new Error('practice not found');
+  const sender = resolveSenderIdentity({
+    name: practice.name,
+    emailSendingMode: practice.email_sending_mode,
+    customDomain: practice.custom_domain,
+    customDomainSenderLocalPart: practice.custom_domain_sender_local_part,
+    customDomainVerified: practice.custom_domain_verified,
+  });
+  const subject = `Koda za naročilo: ${code}`;
+  const message =
+    `Za potrditev spletnega naročila v ordinaciji ${practice.name} vpišite to kodo:\n\n**${code}**\n\n` +
+    `Koda velja ${CODE_MINUTES} minut. Če se niste naročali vi, to sporočilo preprosto prezrite — brez kode naročilo ni mogoče.`;
+  await sendEmail({
+    to: base.contact.email,
+    sender,
+    replyTo: practice.contact_email,
+    subject,
+    html: renderPlainEmail({ practiceName: practice.name, heading: 'Koda za naročilo', message }),
+  });
+  return await signSession({ ...base, kind: 'pending', exp: Date.now() + CODE_MINUTES * 60000, nonce, codeHash: await hmac(`code:${nonce}:${code}`) });
+}
+
+/** Future online bookings already made with this email address (not cancelled). */
+async function futureBookings(practiceId: string, email: string): Promise<number> {
+  const pattern = email.replace(/[\\%_]/g, (c) => `\\${c}`);
+  const { count } = await supabase
+    .from('appointments')
+    .select('id, patients!inner(email)', { count: 'exact', head: true })
+    .eq('practice_id', practiceId)
+    .eq('source', 'online')
+    .gt('starts_at', new Date().toISOString())
+    .not('status', 'in', '(cancelled,no_show)')
+    .ilike('patients.email', pattern);
+  return count ?? 0;
+}
+
+const TOO_MANY = `Prek spleta imate že ${MAX_FUTURE_BOOKINGS} prihodnja termina. Za dodaten termin nas prosim pokličite.`;
 
 // ---- handlers ----------------------------------------------------------------
 
@@ -413,18 +489,78 @@ async function handleSlots(req: Request, input: Record<string, unknown>, setting
   }
   const p = await plan(settings.practice_id, existing?.visitTypeId ?? input.visitTypeId, contact);
   if (typeof p === 'string') return json({ error: p }, 400);
-  const slots = await freeSlots(settings, p);
+  if (existing) {
+    const slots = await freeSlots(settings, p);
+    return json({ session: input.session as string, slots: slots.map((s) => s.start.toISOString()) });
+  }
+  // New details: first prove the email address is the patient's own.
+  if ((await futureBookings(settings.practice_id, contact.email)) >= MAX_FUTURE_BOOKINGS) return json({ error: TOO_MANY }, 409);
+  if (await rateLimited(ipHash, 'code_send')) return json({ error: 'Preveč poskusov. Poskusite znova čez eno uro.' }, 429);
   const name = await practiceName(settings.practice_id);
-  const session = existing
-    ? (input.session as string)
-    : await signSession({
-        k: input.k as string,
-        visitTypeId: p.visitType.id,
-        contact,
-        consentText: (settings.consent_text || DEFAULT_CONSENT).replaceAll('{ordinacija}', name),
-        exp: Date.now() + SESSION_MINUTES * 60000,
-      });
+  try {
+    const pending = await sendCode(settings, {
+      k: input.k as string,
+      visitTypeId: p.visitType.id,
+      contact,
+      consentText: (settings.consent_text || DEFAULT_CONSENT).replaceAll('{ordinacija}', name),
+    });
+    return json({ codeSent: true, pending, email: contact.email });
+  } catch {
+    return json({ error: 'Kode ni bilo mogoče poslati na ta e-poštni naslov. Preverite ga ali pokličite ordinacijo.' }, 502);
+  }
+}
+
+async function handleVerify(input: Record<string, unknown>, settings: Settings, ipHash: string): Promise<Response> {
+  const pending = await readToken(input.pending, input.k as string, 'pending');
+  if (!pending?.nonce || !pending.codeHash) return json({ error: 'Koda je potekla. Pošljite novo.', codeExpired: true }, 400);
+  if (await rateLimited(ipHash, 'code_check')) return json({ error: 'Preveč poskusov. Poskusite znova čez eno uro.' }, 429);
+  // At most CODE_TRIES per code (counted under the code's own id).
+  const tokenKey = await sha256(`code:${pending.nonce}`);
+  const { count } = await supabase
+    .from('online_booking_attempts')
+    .select('id', { count: 'exact', head: true })
+    .eq('ip_hash', tokenKey)
+    .eq('kind', 'code_check');
+  if ((count ?? 0) >= CODE_TRIES) return json({ error: 'Preveč napačnih poskusov. Pošljite novo kodo.', codeExpired: true }, 400);
+  await supabase.from('online_booking_attempts').insert({ ip_hash: tokenKey, kind: 'code_check' });
+  const code = typeof input.code === 'string' ? input.code.replace(/\D/g, '') : '';
+  if (code.length !== 6 || (await hmac(`code:${pending.nonce}:${code}`)) !== pending.codeHash) {
+    return json({ error: 'Koda ni pravilna.' }, 400);
+  }
+  const p = await plan(settings.practice_id, pending.visitTypeId, pending.contact);
+  if (typeof p === 'string') return json({ error: p }, 400);
+  const session = await signSession({
+    kind: 'session',
+    k: pending.k,
+    visitTypeId: pending.visitTypeId,
+    contact: pending.contact,
+    consentText: pending.consentText,
+    exp: Date.now() + SESSION_MINUTES * 60000,
+  });
+  const slots = await freeSlots(settings, p);
   return json({ session, slots: slots.map((s) => s.start.toISOString()) });
+}
+
+async function handleResend(input: Record<string, unknown>, settings: Settings, ipHash: string): Promise<Response> {
+  // An expired pending token still carries the (signed) details: re-read it ignoring exp.
+  if (typeof input.pending !== 'string') return json({ error: 'Začnite znova.', expired: true }, 400);
+  const [body, sig] = input.pending.split('.');
+  if (!body || !sig || (await hmac(body)) !== sig) return json({ error: 'Začnite znova.', expired: true }, 400);
+  let old: Session;
+  try {
+    old = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))) as Session;
+  } catch {
+    return json({ error: 'Začnite znova.', expired: true }, 400);
+  }
+  // A resend is good for an hour after the first code, not forever.
+  if (old.kind !== 'pending' || old.k !== input.k || old.exp + 3600_000 < Date.now()) return json({ error: 'Začnite znova.', expired: true }, 400);
+  if (await rateLimited(ipHash, 'code_send')) return json({ error: 'Preveč poskusov. Poskusite znova čez eno uro.' }, 429);
+  try {
+    const pending = await sendCode(settings, { k: old.k, visitTypeId: old.visitTypeId, contact: old.contact, consentText: old.consentText });
+    return json({ codeSent: true, pending, email: old.contact.email });
+  } catch {
+    return json({ error: 'Kode ni bilo mogoče poslati. Pokličite ordinacijo.' }, 502);
+  }
 }
 
 async function handleBook(input: Record<string, unknown>, settings: Settings, ipHash: string): Promise<Response> {
@@ -437,6 +573,7 @@ async function handleBook(input: Record<string, unknown>, settings: Settings, ip
 
   const p = await plan(settings.practice_id, session.visitTypeId, session.contact);
   if (typeof p === 'string') return json({ error: p }, 400);
+  if ((await futureBookings(settings.practice_id, session.contact.email)) >= MAX_FUTURE_BOOKINGS) return json({ error: TOO_MANY }, 409);
   const slot = (await freeSlots(settings, p)).find((s) => s.start.getTime() === startMs);
   if (!slot) return json({ error: 'Ta termin je medtem že zaseden. Izberite drugega.', taken: true }, 409);
   const therapistId = slot.therapistIds[0];
@@ -503,6 +640,8 @@ Deno.serve(async (req) => {
     const ipHash = await sha256(`${clientIp(req)}:${SERVICE_ROLE_KEY.slice(-16)}`);
 
     if (input.action === 'slots') return await handleSlots(req, input, settings, ipHash);
+    if (input.action === 'verify') return await handleVerify(input, settings, ipHash);
+    if (input.action === 'resend') return await handleResend(input, settings, ipHash);
     if (input.action === 'book') return await handleBook(input, settings, ipHash);
     return json({ error: 'Napačna zahteva.' }, 400);
   } catch {

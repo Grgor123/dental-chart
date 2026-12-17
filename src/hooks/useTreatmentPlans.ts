@@ -389,3 +389,38 @@ export async function loadAcceptedPlanItems(
   }
   return { items };
 }
+
+/** A service already on an invoice of the patient for a tooth (issued or
+ *  still a draft, not cancelled) — "Predlogi s karte" marks a suggestion that was invoiced while
+ *  the chart still shows it as planned (Gregor 2026-12-17). */
+export interface InvoicedToothService {
+  teeth: string[];
+  serviceId: string;
+  number: string | null;
+  serviceDate: string | null;
+  /** Still a draft invoice (not issued yet). */
+  draft: boolean;
+}
+
+export async function loadInvoicedToothServices(patientId: string): Promise<InvoicedToothService[]> {
+  const { data, error } = await supabase
+    .from('invoice_lines')
+    .select('tooth_fdi, service_id, invoices!inner(number, service_date, kind, status, cancelled_at, patient_id)')
+    .eq('invoices.patient_id', patientId)
+    .eq('invoices.kind', 'invoice')
+    .in('invoices.status', ['draft', 'issued'])
+    .is('invoices.cancelled_at', null)
+    .not('service_id', 'is', null)
+    .not('tooth_fdi', 'is', null);
+  if (error) return [];
+  return ((data ?? []) as Row[]).map((l) => {
+    const inv = l.invoices as { number: string | null; service_date: string | null; status: string };
+    return {
+      teeth: String(l.tooth_fdi).match(/\d{2}/g) ?? [],
+      serviceId: l.service_id as string,
+      number: inv.number,
+      serviceDate: inv.service_date,
+      draft: inv.status === 'draft',
+    };
+  });
+}

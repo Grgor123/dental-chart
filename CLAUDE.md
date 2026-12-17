@@ -608,7 +608,7 @@ multi-tenancy foundation below, then the native scheduling calendar's
 `appointments`/`therapists` tables, then SMS reminders/consent — see
 "Native scheduling calendar" below) landed on the live project as its own
 migrations — `007_restrict_sex_to_mf.sql` through
-`088_review_round7.sql` — all confirmed run (016–019 are the
+`089_online_booking_email_code.sql` — all confirmed run (016–019 are the
 email notifications/opt-out/templates via Amazon SES, see "Email
 notifications" below; 020 the price list; 021–022 the health questionnaire +
 marketing consent, see "Health questionnaire" below; 023–029 invoicing, see
@@ -636,9 +636,10 @@ software helper, see "X-ray software helper"; 078–079 hand-written messages
 and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
 delivery note code, see "Skladišče — delivery note code"; 084–088 the code-review
-fixes, see "Code review 2026-12-08"). `supabase/schema.sql`
+fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
+"Online booking"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(088 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(089 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5969,6 +5970,14 @@ planned round — the whole code base has now been reviewed once:
   file as ANSI — editing `PrevzemSlik.cs` that way garbled every č/š/ž. Edit
   it with the Edit tool / node, never Get-Content + Set-Content.
 
+**Testing 2026-12-17** (sheet "To test" rewritten as groups A–I): A–D passed.
+Changes from testing: a visit's history lists only what it changed
+(`describeToothChange` — Frame 8, Zgodovina, Storitve po zobeh, the signing
+window); an issued bill invoice's pill opens that invoice; predračun quantity
+reverts when emptied, an empty never-sent draft is deleted on "Zapri
+predračun", PDF columns fixed; "Predlogi s karte" greys a suggestion already on
+an invoice ("zaračunano na … / že na osnutku računa — popravite karto").
+
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
 locks rolldown's binary).
@@ -6295,6 +6304,16 @@ asked.
   confirmation email and (new phone) the SMS consent request; the database
   still refuses online bookings outside clinic hours. Consent is stored per
   booking with its exact wording (`online_booking_consents`).
+- **Email code + limit** (Gregor 2026-12-17, migration 089, against bookings
+  in someone else's name): after the details step the function emails a
+  6-digit code (`sendCode`, practice's SES identity) and returns a signed
+  `pending` token (HMAC of nonce + code, never the code); `verify` (10 min,
+  5 tries per code, counted in `online_booking_attempts` kinds `code_send` /
+  `code_check`) issues the booking `session` (`kind: 'session'`) and the
+  free times; `resend` sends a new code. At most **2 future online bookings
+  per email address** (`MAX_FUTURE_BOOKINGS`, checked before the code and at
+  booking). The form (`docs/online-booking.html`) shows the code step; the
+  function and the form must go live together.
 - **Protection**: Turnstile on the details step when `TURNSTILE_SITE_KEY` /
   `TURNSTILE_SECRET_KEY` are set (set on the dev project 2026-12-08 — widget
   "Spletno naročanje" in Gregor's Cloudflare account, hostnames
@@ -7012,7 +7031,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-09, evening (code review round 10 — materials, phone app, readers, X-ray helper 1.1; 10 rounds, 94 fixes — the whole code base reviewed once; see "Code review 2026-12-08").*
+*Last updated: 2026-12-17 (testing groups A–D; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
+
+*Previous entry: 2026-12-09, evening (code review round 10 — materials, phone app, readers, X-ray helper 1.1; 10 rounds, 94 fixes — the whole code base reviewed once; see "Code review 2026-12-08").*
 
 *Previous entry: 2026-12-09, later (code review round 9 — invoices, predračun, consent / plan emails, 10 fixes, 4 functions deployed; rounds so far: 9, 84 fixes; see "Code review 2026-12-08").*
 

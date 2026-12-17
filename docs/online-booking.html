@@ -76,6 +76,9 @@
   .center { text-align: center; padding: 24px 8px; }
   .ok { width: 48px; height: 48px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 26px; line-height: 48px; margin: 0 auto 10px; }
   .muted { color: var(--muted); font-size: 14px; }
+  .code { font-size: 26px; letter-spacing: 10px; text-align: center; font-variant-numeric: tabular-nums; }
+  .links { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 14px; }
+  .links button { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
   .hidden { display: none; }
   @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } .card { padding: 16px; } }
 </style>
@@ -108,7 +111,7 @@
     return '+' + dial + ' ' + raw.replace(/^0+/, '');
   }
   var state = { step: 1, visitType: null, contact: { firstName: '', lastName: '', country: 'SI', phone: '', email: '' }, consent: false,
-                session: null, slots: [], day: null, month: null, start: null, note: '', error: '', busy: false, turnstileToken: null };
+                session: null, pending: null, pendingEmail: '', code: '', info: '', slots: [], day: null, month: null, start: null, note: '', error: '', busy: false, turnstileToken: null };
   var turnstileWidget = null;
 
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -201,6 +204,15 @@
              (v.description ? '<small>' + esc(v.description) + '</small>' : '') + '</span><span class="dur">' + v.durationMinutes + ' min</span></button>';
       });
       h += '</div><p class="hint">Potrebujete kaj drugega (plombo, puljenje zoba, nujno pomoč)?' + callUs() + '</p>';
+    } else if (state.step === 2 && state.pending) {
+      // The emailed code (Gregor 2026-12-17): only the owner of the address can book.
+      h += '<button class="back" data-edit="1">← Spremeni podatke</button>' +
+        '<div class="chosen">' + esc(state.visitType.name) + ' · ' + state.visitType.durationMinutes + ' min</div>' +
+        '<h2>Potrdite e-poštni naslov</h2><p>Na <b>' + esc(state.pendingEmail) + '</b> smo poslali 6-mestno kodo. Vpišite jo spodaj (velja 10 minut; poglejte tudi med vsiljeno pošto).</p>' +
+        '<form id="codeform"><label class="field">Koda<input class="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required value="' + esc(state.code) + '"></label>' +
+        (state.info ? '<p class="muted">' + esc(state.info) + '</p>' : '') + errorHtml() +
+        '<button class="primary" type="submit"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Preverjam …' : 'Potrdi in prikaži proste termine') + '</button></form>' +
+        '<div class="links"><button type="button" id="resend"' + (state.busy ? ' disabled' : '') + '>Pošlji novo kodo</button><button type="button" data-edit="1">Napačen naslov?</button></div>';
     } else if (state.step === 2) {
       var c = state.contact;
       h += '<button class="back" data-go="1">← Nazaj</button>' +
@@ -270,17 +282,28 @@
       };
     });
     app.querySelectorAll('[data-start]').forEach(function (b) { b.onclick = function () { state.start = b.getAttribute('data-start'); state.step = 4; state.error = ''; render(); }; });
+    app.querySelectorAll('[data-edit]').forEach(function (b) { b.onclick = function () { state.pending = null; state.code = ''; state.info = ''; state.error = ''; render(); }; });
+    var codeForm = document.getElementById('codeform');
+    if (codeForm) {
+      codeForm.oninput = function () { state.code = String(new FormData(codeForm).get('code') || '').replace(/\D/g, '').slice(0, 6); };
+      codeForm.onsubmit = function (e) { e.preventDefault(); codeForm.oninput(); verifyCode(); };
+      var codeInput = codeForm.querySelector('input');
+      if (codeInput && !state.busy) codeInput.focus();
+    }
+    var resend = document.getElementById('resend');
+    if (resend) resend.onclick = resendCode;
     var form = document.getElementById('details');
     if (form) {
       form.oninput = function () {
         var fd = new FormData(form);
         ['firstName', 'lastName', 'country', 'phone', 'email'].forEach(function (k) { state.contact[k] = String(fd.get(k) || ''); });
         state.consent = fd.get('consent') === 'on';
-        state.session = null; // changed details need a fresh check
+        state.session = null; state.pending = null; // changed details need a fresh check
       };
       form.onsubmit = function (e) {
         e.preventDefault();
         form.oninput();
+        if (state.session) { loadSlots(false); return; } // same details, already verified
         if (config.turnstileSiteKey && !state.turnstileToken) { state.error = 'Počakajte, da se preverjanje (Cloudflare) zaključi.'; render(); return; }
         loadSlots(true);
       };
@@ -292,7 +315,7 @@
   }
 
   function mountCaptcha() {
-    if (!config.turnstileSiteKey || !window.turnstile) return;
+    if (!config.turnstileSiteKey || !window.turnstile || !document.getElementById('captcha')) return;
     state.turnstileToken = null;
     turnstileWidget = window.turnstile.render('#captcha', {
       sitekey: config.turnstileSiteKey,
@@ -318,7 +341,34 @@
         if (data.expired) state.session = null;
         state.step = 2; render(); return;
       }
+      if (data.codeSent) {
+        state.pending = data.pending; state.pendingEmail = data.email; state.code = ''; state.info = ''; state.step = 2; render(); return;
+      }
       state.session = data.session; state.slots = data.slots; state.month = null; state.step = 3; render();
+    }).catch(function () { state.busy = false; state.error = 'Povezava ni uspela. Poskusite znova.'; render(); });
+  }
+
+  function verifyCode() {
+    if (state.code.length !== 6) { state.error = 'Vpišite vseh 6 številk.'; render(); return; }
+    state.busy = true; state.error = ''; state.info = ''; render();
+    post({ action: 'verify', pending: state.pending, code: state.code }).then(function (data) {
+      state.busy = false;
+      if (data.error) { state.error = esc(data.error); if (data.codeExpired) state.code = ''; render(); return; }
+      state.pending = null; state.code = '';
+      state.session = data.session; state.slots = data.slots; state.month = null; state.step = 3; render();
+    }).catch(function () { state.busy = false; state.error = 'Povezava ni uspela. Poskusite znova.'; render(); });
+  }
+
+  function resendCode() {
+    state.busy = true; state.error = ''; render();
+    post({ action: 'resend', pending: state.pending }).then(function (data) {
+      state.busy = false;
+      if (data.error) {
+        state.error = esc(data.error);
+        if (data.expired) { state.pending = null; }
+        render(); return;
+      }
+      state.pending = data.pending; state.code = ''; state.info = 'Poslali smo novo kodo. Prejšnja ne velja več.'; render();
     }).catch(function () { state.busy = false; state.error = 'Povezava ni uspela. Poskusite znova.'; render(); });
   }
 

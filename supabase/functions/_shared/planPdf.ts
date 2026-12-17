@@ -146,17 +146,21 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
   }
 
   // One table per option.
-  const cols = { no: MARGIN, name: MARGIN + 22, tooth: MARGIN + 270, qty: MARGIN + 330, price: MARGIN + 390, disc: MARGIN + 435, total: PAGE_W - MARGIN };
-  const nameWidth = cols.tooth - cols.name - 8;
+  // Left edges for text columns, RIGHT edges for the number columns — the
+  // headings used to overlap ("Popust" over "Znesek", Gregor 2026-12-17).
+  const cols = { no: MARGIN, name: MARGIN + 28, tooth: MARGIN + 252, qtyR: MARGIN + 325, priceR: MARGIN + 385, discR: MARGIN + 432, total: PAGE_W - MARGIN };
+  const nameWidth = cols.tooth - cols.name - 10;
+  const toothWidth = cols.qtyR - 42 - cols.tooth;
+  const qtyText = (q: number) => String(q).replace('.', ',');
   function header() {
     y -= 20;
     const size = 8.5;
     text('Zap.', cols.no, size, bold, SOFT);
     text('Storitev', cols.name, size, bold, SOFT);
     text('Zob', cols.tooth, size, bold, SOFT);
-    rightText('Količina', cols.qty + 40, size, bold, SOFT);
-    rightText('Cena', cols.price + 40, size, bold, SOFT);
-    rightText('Popust', cols.disc + 38, size, bold, SOFT);
+    rightText('Količina', cols.qtyR, size, bold, SOFT);
+    rightText('Cena', cols.priceR, size, bold, SOFT);
+    rightText('Popust', cols.discR, size, bold, SOFT);
     rightText('Znesek', cols.total, size, bold, SOFT);
     y -= 6;
     page.drawLine({ start: { x: MARGIN, y }, end: { x: PAGE_W - MARGIN, y }, thickness: 0.8, color: LINE });
@@ -172,7 +176,7 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
     variant.items.forEach((item, i) => {
       const size = 9.5;
       const nameLines = wrap(item.code ? `${item.name} (${item.code})` : item.name, regular, size, nameWidth);
-      const toothLines = wrap(item.toothFdi ?? '', regular, size, cols.qty - cols.tooth - 10);
+      const toothLines = wrap(item.toothFdi ?? '', regular, size, toothWidth);
       const rowHeight = Math.max(nameLines.length, toothLines.length) * 12.5 + 6;
       if (ensure(rowHeight + 4)) header();
       y -= 14;
@@ -181,9 +185,9 @@ export async function renderPlanPdf(input: PlanPdfInput): Promise<Uint8Array> {
       text(String(i + 1), cols.no, size);
       nameLines.forEach((l, j) => page.drawText(l, { x: cols.name, y: y - j * 12.5, size, font: regular, color: INK }));
       toothLines.forEach((l, j) => page.drawText(l, { x: cols.tooth, y: y - j * 12.5, size, font: regular, color: INK }));
-      rightText(`${item.quantity} ${item.unit}`, cols.qty + 40, size);
-      rightText(eur(item.unitPriceEur), cols.price + 40, size);
-      rightText(item.discountPercent ? `${item.discountPercent} %` : '', cols.disc + 38, size);
+      rightText(`${qtyText(item.quantity)} ${item.unit}`, cols.qtyR, size);
+      rightText(eur(item.unitPriceEur), cols.priceR, size);
+      rightText(item.discountPercent ? `${qtyText(item.discountPercent)} %` : '', cols.discR, size);
       rightText(eur(lineTotal), cols.total, size);
       y -= rowHeight - 14;
       page.drawLine({ start: { x: MARGIN, y }, end: { x: PAGE_W - MARGIN, y }, thickness: 0.5, color: LINE });

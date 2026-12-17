@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
-import { describeToothRecord, type ToothRecordFields } from '../lib/describeToothRecord';
+import { describeToothChange, type ToothRecordFields } from '../lib/describeToothRecord';
 
 // One visit's worth of activity, across every tooth touched during it —
 // the cross-tooth counterpart to useToothHistory.ts's per-tooth version.
@@ -62,7 +62,7 @@ export function usePatientHistory(patientId: string) {
           .order('created_at', { ascending: false }),
         supabase
           .from('tooth_records')
-          .select('visit_id, tooth_id, surfaces, post, endo, notes, visits!inner(patient_id)')
+          .select('visit_id, tooth_id, surfaces, post, endo, notes, visits!inner(patient_id, created_at)')
           .eq('visits.patient_id', patientId),
         supabase
           .from('material_usages')
@@ -93,7 +93,13 @@ export function usePatientHistory(patientId: string) {
       }
 
       const itemsByVisit = new Map<string, string[]>();
-      for (const row of recordsResult.data ?? []) {
+      // Oldest visit first, so each row is compared with the same tooth's
+      // record from the visit before — a visit lists only what it changed,
+      // not the tooth's whole state again (Gregor, 2026-12-17).
+      const createdAt = (r: { visits: unknown }) => (r.visits as { created_at: string }).created_at;
+      const ordered = [...(recordsResult.data ?? [])].sort((a, b) => createdAt(a).localeCompare(createdAt(b)));
+      const lastByTooth = new Map<string, ToothRecordFields>();
+      for (const row of ordered) {
         const fdi = row.tooth_id as string;
         const fields: ToothRecordFields = {
           surfaces: row.surfaces && Object.keys(row.surfaces).length > 0 ? row.surfaces : null,
@@ -101,7 +107,8 @@ export function usePatientHistory(patientId: string) {
           endo: row.endo ?? null,
           notes: row.notes ?? null,
         };
-        const lines = describeToothRecord(fields, fdi);
+        const lines = describeToothChange(fields, lastByTooth.get(fdi) ?? null, fdi);
+        lastByTooth.set(fdi, fields);
         if (lines.length === 0) continue;
         const list = itemsByVisit.get(row.visit_id as string) ?? [];
         for (const line of lines) list.push(`Zob ${fdi}: ${line}`);

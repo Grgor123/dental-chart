@@ -1694,13 +1694,21 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                   { key: 'main', label: `${issuerLabel(issuer)}${invoice.number ? ` · ${invoice.number}` : ''}` },
                   ...otherDocs.map((o) => ({
                     key: o.key,
+                    invoiceId: o.invoiceId,
                     label: `${issuerLabel(issuersHook.issuers.find((x) => x.id === o.issuerId))}${o.doc.number ? ` · ${o.doc.number}` : ' · ob izdaji'}`,
                   })),
-                ].map((t) => (
+                ]
+                  // Same order on every invoice of the bill (by issuer), so the
+                  // pills don't swap places when another one is opened.
+                  .sort((x, y) => x.label.localeCompare(y.label, 'sl'))
+                  .map((t) => (
                   <button
                     key={t.key}
                     type="button"
-                    onClick={() => setPreviewTab(t.key)}
+                    // An issued invoice of the bill opens as its own page, so the
+                    // details and buttons on the left belong to it too (Gregor,
+                    // 2026-12-17); a draft's future invoices are preview only.
+                    onClick={'invoiceId' in t && t.invoiceId ? leave(() => onOpenInvoice(t.invoiceId as string)) : () => setPreviewTab(t.key)}
                     className={`rounded-full px-3 py-1 text-xs font-medium ${
                       (previewTab === t.key || (t.key === 'main' && !otherDocs.some((o) => o.key === previewTab)))
                         ? 'bg-[var(--accent,#2e6e62)] text-white'
