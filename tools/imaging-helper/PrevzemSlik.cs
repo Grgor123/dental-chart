@@ -612,7 +612,9 @@ namespace PrevzemSlik
                     {
                         var result = watcher.Send(a, path);
                         Watcher.Archive(folder, path);
-                        Log.Write("Poslano: " + result.FileName + " → " + (result.Target == "patient" ? result.PatientName : "nerazvrščeno"));
+                        Log.Write(result.Target == "duplicate"
+                            ? "Že poslano prej (ni shranjeno znova): " + result.FileName + (result.PatientName.Length > 0 ? " → " + result.PatientName : "")
+                            : "Poslano: " + result.FileName + " → " + (result.Target == "patient" ? result.PatientName : "nerazvrščeno"));
                         if (result.Target == "patient" || result.Target == "duplicate")
                         {
                             toPatient++;

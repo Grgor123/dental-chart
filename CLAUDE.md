@@ -5976,7 +5976,7 @@ Changes from testing: a visit's history lists only what it changed
 window); an issued bill invoice's pill opens that invoice; predračun quantity
 reverts when emptied, an empty never-sent draft is deleted on "Zapri
 predračun", PDF columns fixed; "Predlogi s karte" greys a suggestion already on
-an invoice ("zaračunano na … / že na osnutku računa — popravite karto"). Perio typing now walks a whole row across the midline (18 → 28, 48 → 38) instead of stopping at the end of a quadrant; voice "zob 54 bukalno" on a milk / unerupted / impacted tooth is refused at once. Groups E–H: see the sheet.
+an invoice ("zaračunano na … / že na osnutku računa — popravite karto"). Perio typing now walks a whole row across the midline (18 → 28, 48 → 38) instead of stopping at the end of a quadrant; voice "zob 54 bukalno" on a milk / unerupted / impacted tooth is refused at once. All groups A–I passed by the end of the day; feature list rows 114 and 117–122 are Built (open: I12, a real CLINIVIEW export at the practice). Found in group I: leaving the "Prevzemi iz CLINIVIEW" window any way (Preglej, closing it) now ends the waiting, which used to stay open for 30 minutes unseen; the helper log names a re-sent file "Že poslano prej" instead of "nerazvrščeno".
 
 **Gotcha**: `deno check --node-modules-dir=auto` rewires the project's
 `node_modules` — run `npm ci` afterwards (stop the Vite dev server first, it
@@ -7036,7 +7036,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-17 (testing groups A–D; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
+*Last updated: 2026-12-17 (testing groups A–I all passed; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
 
 *Previous entry: 2026-12-09, evening (code review round 10 — materials, phone app, readers, X-ray helper 1.1; 10 rounds, 94 fixes — the whole code base reviewed once; see "Code review 2026-12-08").*
 

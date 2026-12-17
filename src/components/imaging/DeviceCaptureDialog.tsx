@@ -10,7 +10,9 @@ import { parseTeeth, XRAY_CATEGORIES } from '../../lib/imageFiles';
 // the X-ray PC picks them up from the export folder; this window shows what
 // arrived (checked every 3 seconds). One patient waits at a time — starting
 // here closes whatever the practice was waiting for before. Valid 30
-// minutes; "Zaključi" ends it.
+// minutes; "Zaključi" ends it — and so does leaving the window any other way
+// ("Preglej", closing it, leaving the patient): otherwise the practice kept
+// waiting for this patient with no window showing it (Gregor 2026-12-17).
 
 interface DeviceCaptureDialogProps {
   patientName: string;
@@ -65,8 +67,19 @@ export function DeviceCaptureDialog({ patientName, api, inbox, selectedTeeth, on
     setSession(result.session);
   }
 
+  // The waiting ends with the window, however it is left.
+  const openSessionId = useRef<string | null>(null);
+  openSessionId.current = session?.id ?? null;
+  useEffect(
+    () => () => {
+      if (openSessionId.current) void latest.current.api.closeCapture(openSessionId.current);
+    },
+    [],
+  );
+
   async function finish() {
     if (session) await api.closeCapture(session.id);
+    openSessionId.current = null;
     onClose();
   }
 
