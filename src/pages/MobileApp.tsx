@@ -96,9 +96,11 @@ const labelClass = 'flex flex-col gap-1 text-sm text-[var(--ink-soft,#45524f)]';
 interface MobileAppProps {
   onSignOut: () => void;
   onFullVersion: () => void;
+  /** A lab order from a scanned box label / email link (?nalog=…) — opens Skeniraj → Laboratorijski nalog. */
+  initialLabOrderId?: string | null;
 }
 
-export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
+export function MobileApp({ onSignOut, onFullVersion, initialLabOrderId }: MobileAppProps) {
   const { practiceName } = usePracticeContext();
   const { patients, createPatient, updatePatient } = usePatients();
   const { therapists: allTherapists, loading: therapistsLoading } = useTherapists();
@@ -106,7 +108,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
   const { practice, durations } = usePracticeHours();
   const therapists = useMemo(() => allTherapists.filter((t) => !t.archived && isBookable(t)), [allTherapists]);
 
-  const [tab, setTab] = useState<'calendar' | 'messages' | 'scan'>('calendar');
+  const [tab, setTab] = useState<'calendar' | 'messages' | 'scan'>(initialLabOrderId ? 'scan' : 'calendar');
   // A Prevzem being scanned is kept only once confirmed or saved as a draft
   // (Gregor, 2026-12-08): leaving it asks first.
   const leaveGuard = useRef<(() => boolean) | null>(null);
@@ -330,7 +332,7 @@ export function MobileApp({ onSignOut, onFullVersion }: MobileAppProps) {
     <AppNavContext.Provider value={nav}>
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-white pt-[env(safe-area-inset-top)]">
       {tab === 'scan' ? (
-        <MobileScan />
+        <MobileScan initialLabOrderId={initialLabOrderId} />
       ) : tab === 'messages' ? (
         <MobileMessages />
       ) : (

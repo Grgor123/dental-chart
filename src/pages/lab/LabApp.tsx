@@ -4,7 +4,8 @@ import { CardTabs } from '../../components/ui/CardTabs';
 import { UserProfileSection } from '../../components/settings/UserProfileSection';
 import { PracticeUsersSection } from '../../components/settings/PracticeUsersSection';
 import { useLabInbox, useLabMaterials, useLabSettings, type LabSettings } from '../../hooks/useLabSide';
-import { LAB_STATUS_LABEL, STATUS_TONE, formatDue, isOpenStatus, type LabOrderStatus } from '../../lib/labOrderStatus';
+import { LAB_STATUS_LABEL, STATUS_TONE, formatDue, isOpenStatus, orderIdFromScan, type LabOrderStatus } from '../../lib/labOrderStatus';
+import { CameraScanner } from '../../components/materials/CameraScanner';
 import { useLabOrdersUnread } from '../../hooks/useLabOrders';
 import { LabOrderLabView } from '../../components/lab/LabOrderLabView';
 import { UnreadBadge } from '../../components/lab/UnreadBadge';
@@ -97,6 +98,8 @@ function LabOrdersPage({ onOpen }: { onOpen: (id: string) => void }) {
   }, [unreadKey, reload]);
   const [filter, setFilter] = useState<Filter>('open');
   const [clinic, setClinic] = useState('');
+  const [camera, setCamera] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const now = Date.now();
   const isLate = (o: { status: LabOrderStatus; dueAt: string | null }) =>
     isOpenStatus(o.status) && o.status !== 'tryin' && !!o.dueAt && new Date(o.dueAt).getTime() < now;
@@ -133,10 +136,34 @@ function LabOrdersPage({ onOpen }: { onOpen: (id: string) => void }) {
 
   return (
     <>
-      <div>
-        <h1 className="text-2xl font-semibold text-[var(--ink,#1c2624)]">Nalogi</h1>
-        <p className="mt-1.5 text-sm text-[var(--ink-soft,#45524f)]">Laboratorijski nalogi, ki so vam jih poslale ordinacije.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold text-[var(--ink,#1c2624)]">Nalogi</h1>
+          <p className="mt-1.5 text-sm text-[var(--ink-soft,#45524f)]">Laboratorijski nalogi, ki so vam jih poslale ordinacije.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setScanError(null);
+            setCamera(true);
+          }}
+          className="rounded border border-[var(--accent,#2e6e62)] bg-white px-3 py-2 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#f0f7f5]"
+        >
+          Skeniraj nalepko
+        </button>
       </div>
+      {scanError && <p className="text-sm text-[var(--danger,#b3261e)]">{scanError}</p>}
+      {camera && (
+        <CameraScanner
+          onClose={() => setCamera(false)}
+          onScan={(text) => {
+            setCamera(false);
+            const id = orderIdFromScan(text);
+            if (id && orders.some((o) => o.id === id)) onOpen(id);
+            else setScanError(id ? 'Tega naloga ni med vašimi nalogi.' : 'To ni nalepka laboratorijskega naloga.');
+          }}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {chips.map((c) => (
           <button

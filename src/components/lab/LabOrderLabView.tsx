@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { parseUdi } from '../../lib/udi';
+import { codeKey } from '../../hooks/useWarehouse';
+import { CameraScanner } from '../materials/CameraScanner';
 import { useLabOrder } from '../../hooks/useLabOrders';
 import { useLabMaterials } from '../../hooks/useLabSide';
 import { LAB_STATUS_LABEL, STATUS_TONE, formatDue, localParts, toIso } from '../../lib/labOrderStatus';
@@ -223,9 +226,49 @@ function AcceptOrTryin({
 function AddMaterial({
   onAdd,
 }: {
-  onAdd: (m: { labMaterialId: string | null; name: string; manufacturer: string | null; ceMark: string | null; lot: string | null; expiry: string | null; quantity: string | null }) => Promise<boolean>;
+  onAdd: (m: {
+    labMaterialId: string | null;
+    name: string;
+    manufacturer: string | null;
+    ceMark: string | null;
+    lot: string | null;
+    expiry: string | null;
+    quantity: string | null;
+    rawCode?: string | null;
+  }) => Promise<boolean>;
 }) {
-  const { materials } = useLabMaterials();
+  const { materials, update: updateMaterial } = useLabMaterials();
+  const [code, setCode] = useState('');
+  const [camera, setCamera] = useState(false);
+  // A scanned package (step 8): its code fills LOT / expiry and finds the
+  // material; an unknown code is remembered on the material picked for it.
+  const [scanned, setScanned] = useState<{ raw: string; key: string | null } | null>(null);
+  const [scanNote, setScanNote] = useState<string | null>(null);
+
+  function onScan(text: string) {
+    const raw = text.trim();
+    if (!raw) return;
+    const parsed = parseUdi(raw);
+    const key = codeKey(raw);
+    if (!parsed && !key) {
+      setScanNote('Kode ni mogoče prebrati — vpišite LOT ročno.');
+      return;
+    }
+    setScanned({ raw: parsed?.raw ?? raw, key });
+    if (parsed?.lot) setLot(parsed.lot);
+    if (parsed?.expiry) setExpiry(parsed.expiry);
+    const known = key ? active.find((m) => m.productCode === key) : undefined;
+    if (known) {
+      pick(known.id);
+      setScanNote(`Prepoznano: ${known.name}${parsed?.lot ? ` · LOT ${parsed.lot}` : ''}`);
+    } else {
+      setScanNote(
+        parsed?.lot || parsed?.expiry
+          ? 'LOT in rok sta prebrana. Material s to kodo še ni znan — izberite ga s seznama; kodo si zapomnimo.'
+          : 'Material s to kodo še ni znan — izberite ga s seznama; kodo si zapomnimo.'
+      );
+    }
+  }
   const active = materials.filter((m) => !m.archivedAt);
   const [materialId, setMaterialId] = useState('');
   const [name, setName] = useState('');
@@ -248,8 +291,23 @@ function AddMaterial({
       onSubmit={async (e) => {
         e.preventDefault();
         if (!name.trim()) return;
-        const ok = await onAdd({ labMaterialId: materialId || null, name, manufacturer, ceMark: ce, lot, expiry: expiry || null, quantity });
+        const ok = await onAdd({
+          labMaterialId: materialId || null,
+          name,
+          manufacturer,
+          ceMark: ce,
+          lot,
+          expiry: expiry || null,
+          quantity,
+          rawCode: scanned?.raw ?? null,
+        });
+        if (ok && scanned?.key && materialId) {
+          const m = active.find((x) => x.id === materialId);
+          if (m && !m.productCode) await updateMaterial(m.id, { productCode: scanned.key });
+        }
         if (ok) {
+          setScanned(null);
+          setScanNote(null);
           setMaterialId('');
           setName('');
           setManufacturer('');
@@ -261,6 +319,45 @@ function AddMaterial({
       }}
       className="mt-2 flex flex-col gap-2 rounded bg-[#f7faf9] p-3"
     >
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setCamera(true)}
+          className="rounded border border-[var(--accent,#2e6e62)] bg-white px-3 py-1.5 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#f0f7f5]"
+        >
+          Skeniraj kodo s škatle
+        </button>
+        <input
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onScan(code);
+              setCode('');
+            }
+          }}
+          onPaste={(e) => {
+            const t = e.clipboardData.getData('text');
+            if (!code.trim() && t.trim()) {
+              e.preventDefault();
+              onScan(t);
+            }
+          }}
+          placeholder="… ali čitalnik / prilepi kodo + Enter"
+          className={`${INPUT} min-w-0 flex-1 font-mono`}
+        />
+      </div>
+      {scanNote && <p className="text-xs text-[var(--ink-soft,#45524f)]">{scanNote}</p>}
+      {camera && (
+        <CameraScanner
+          onClose={() => setCamera(false)}
+          onScan={(t) => {
+            setCamera(false);
+            onScan(t);
+          }}
+        />
+      )}
       <div className="grid gap-2 sm:grid-cols-[2fr_1.4fr_1fr]">
         <select value={materialId} onChange={(e) => pick(e.target.value)} className={INPUT}>
           <option value="">{active.length ? 'Izberi s seznama materialov …' : 'Seznam materialov je prazen (meni Materiali)'}</option>

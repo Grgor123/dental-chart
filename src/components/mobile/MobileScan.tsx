@@ -7,6 +7,7 @@ import { OpenMode } from './scan/OpenMode';
 import { PatientMode } from './scan/PatientMode';
 import { ReceiptMode } from './scan/ReceiptMode';
 import { CountMode } from './scan/CountMode';
+import { LabOrderMode } from './scan/LabOrderMode';
 import { useAppNav } from '../../contexts/AppNavContext';
 
 // The phone's Skeniraj tab (Gregor, 2026-12-02 — feature list row 104): the
@@ -16,7 +17,7 @@ import { useAppNav } from '../../contexts/AppNavContext';
 // saved as a draft — leaving asks first) and Inventura (a draft, finished on
 // the computer).
 
-type Mode = 'lookup' | 'open' | 'patient' | 'receipt' | 'count';
+type Mode = 'lookup' | 'open' | 'patient' | 'receipt' | 'count' | 'lab';
 
 const MODES: { mode: Mode; title: string; text: string; icon: ReactNode }[] = [
   {
@@ -49,10 +50,16 @@ const MODES: { mode: Mode; title: string; text: string; icon: ReactNode }[] = [
     text: 'Štetje zaloge s skeniranjem',
     icon: <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2 2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2zM9 13l2 2 4-4" />,
   },
+  {
+    mode: 'lab',
+    title: 'Laboratorijski nalog',
+    text: 'Nalepka na škatli: prispelo, vstavljeno, sporočila',
+    icon: <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM18 18h3v3h-3zM14 20h2M20 14v2" />,
+  },
 ];
 
-export function MobileScan() {
-  const [mode, setMode] = useState<Mode | null>(null);
+export function MobileScan({ initialLabOrderId }: { initialLabOrderId?: string | null } = {}) {
+  const [mode, setMode] = useState<Mode | null>(initialLabOrderId ? 'lab' : null);
   const { confirmLeave } = useAppNav();
   const mdrEnabled = useMaterialSettings().settings.mdrEnabled;
   const articlesHook = useArticles();
@@ -106,6 +113,7 @@ export function MobileScan() {
         {mode === 'patient' && <PatientMode />}
         {mode === 'receipt' && <ReceiptMode issuers={issuers} articlesHook={articlesHook} mdrEnabled={mdrEnabled} onPosted={stock.reload} />}
         {mode === 'count' && <CountMode issuers={issuers} articlesHook={articlesHook} />}
+        {mode === 'lab' && <LabOrderMode initialOrderId={initialLabOrderId} />}
       </div>
     </div>
   );

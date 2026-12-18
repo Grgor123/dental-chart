@@ -69,3 +69,9 @@ export function toIso(date: string, time: string): string | null {
   const d = new Date(`${date}T${time || '12:00'}`);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
+
+/** The order id in a scanned box label (QR "…/?nalog=<id>") or a bare id; else null. */
+export function orderIdFromScan(text: string): string | null {
+  const m = /(?:[?&]nalog=)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(text.trim());
+  return m ? m[1].toLowerCase() : null;
+}

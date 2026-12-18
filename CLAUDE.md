@@ -5862,8 +5862,19 @@ upgrade later (full MDR + materials for labs).
   (run with `LAB_EMAIL` / `LAB_PASSWORD`: a lab account sees no patients,
   visits, appointments, invoices, images, labs list, patient links, drafts;
   can't create orders or labs) — passed 2026-12-18 (192/192).
-- **Still to do** (plan): step 8 — phone scanning of the box label and of the
-  lab's material codes; the device on the chart printout; sending the signed
+- **Phone and scanning** (step 8, 2026-12-18 — not yet tested on the phone):
+  practice phone → Skeniraj → **"Laboratorijski nalog"**
+  (`mobile/scan/LabOrderMode.tsx`): scan the box label (or open its QR link
+  with the phone's own camera — `App.tsx` opens `MobileApp` with
+  `initialLabOrderId` on a phone) → order, patient, status, chat,
+  **Prispelo**, **Vstavljeno** (patient's open visit). Lab: Nalogi →
+  **"Skeniraj nalepko"**; adding a material: **"Skeniraj kodo s škatle"** or a
+  scanner / pasted code — UDI / GS1 / HIBC fills LOT + expiry, a known
+  `lab_materials.product_code` (`codeKey()`) picks the material, an unknown
+  one is remembered on the material picked; `raw_code` stored on the line.
+  Labels printed from localhost carry a localhost link — test the phone on the
+  live app (camera needs HTTPS).
+- **Still to do** (plan): the device on the chart printout; sending the signed
   statement to the patient by email; attachments on the order (photos, X-rays
   as JPEG without the DICOM header; large scans need another channel); the
   lab's price list and invoices; proXSign one-click signing; the lab's own
@@ -7166,7 +7177,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-18 (lab orders phase 1, steps 0–7: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
+*Last updated: 2026-12-18 (lab orders phase 1, steps 0–8 — step 8 phone scanning not yet tested on the phone: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
 
 *Previous entry: 2026-12-17 (testing groups A–I all passed; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
 

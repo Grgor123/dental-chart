@@ -73,6 +73,8 @@ export interface LabMaterial {
   name: string;
   manufacturer: string | null;
   ceMark: string | null;
+  /** codeKey() of the package's code (GS1 / HIBC), remembered on the first scan. */
+  productCode: string | null;
   archivedAt: string | null;
 }
 
@@ -81,6 +83,7 @@ interface MaterialRow {
   name: string;
   manufacturer: string | null;
   ce_mark: string | null;
+  product_code: string | null;
   archived_at: string | null;
 }
 
@@ -89,6 +92,7 @@ const fromMaterial = (r: MaterialRow): LabMaterial => ({
   name: r.name,
   manufacturer: r.manufacturer,
   ceMark: r.ce_mark,
+  productCode: r.product_code,
   archivedAt: r.archived_at,
 });
 
@@ -101,7 +105,7 @@ export function useLabMaterials() {
   useEffect(() => {
     supabase
       .from('lab_materials')
-      .select('id, name, manufacturer, ce_mark, archived_at')
+      .select('id, name, manufacturer, ce_mark, product_code, archived_at')
       .order('name')
       .then(({ data, error: loadError }) => {
         if (loadError) setError(loadError.message);
@@ -115,24 +119,28 @@ export function useLabMaterials() {
     const { data, error: insertError } = await supabase
       .from('lab_materials')
       .insert({ practice_id: practiceId, name: name.trim(), manufacturer: manufacturer.trim() || null, ce_mark: ceMark.trim() || null })
-      .select('id, name, manufacturer, ce_mark, archived_at')
+      .select('id, name, manufacturer, ce_mark, product_code, archived_at')
       .single();
     if (insertError) return { error: insertError.message };
     setMaterials((prev) => [...prev, fromMaterial(data as MaterialRow)].sort((a, b) => a.name.localeCompare(b.name, 'sl')));
     return {};
   }
 
-  async function update(id: string, fields: { name?: string; manufacturer?: string; ceMark?: string; archived?: boolean }): Promise<{ error?: string }> {
+  async function update(
+    id: string,
+    fields: { name?: string; manufacturer?: string; ceMark?: string; archived?: boolean; productCode?: string | null }
+  ): Promise<{ error?: string }> {
     const patch: Record<string, string | null> = {};
     if (fields.name !== undefined) patch.name = fields.name.trim();
     if (fields.manufacturer !== undefined) patch.manufacturer = fields.manufacturer.trim() || null;
     if (fields.ceMark !== undefined) patch.ce_mark = fields.ceMark.trim() || null;
+    if (fields.productCode !== undefined) patch.product_code = fields.productCode;
     if (fields.archived !== undefined) patch.archived_at = fields.archived ? new Date().toISOString() : null;
     const { data, error: updateError } = await supabase
       .from('lab_materials')
       .update(patch)
       .eq('id', id)
-      .select('id, name, manufacturer, ce_mark, archived_at')
+      .select('id, name, manufacturer, ce_mark, product_code, archived_at')
       .single();
     if (updateError) return { error: updateError.message };
     setMaterials((prev) => prev.map((m) => (m.id === id ? fromMaterial(data as MaterialRow) : m)));

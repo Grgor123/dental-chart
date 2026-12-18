@@ -133,8 +133,9 @@ function takeOrderLink(): string | null {
 function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   const { loading, error, kind } = usePracticeContext();
   const [orderLink] = useState(takeOrderLink);
-  const [mobile, setMobile] = useState(() => (orderLink ? false : initialMobile()));
-  const [route, setRoute] = useState<Route>(() => (orderLink ? { page: 'lab', openOrderId: orderLink } : { page: 'list' }));
+  // On a phone a box label / email link opens the phone version's order view.
+  const [mobile, setMobile] = useState(initialMobile);
+  const [route, setRoute] = useState<Route>(() => (orderLink && !initialMobile() ? { page: 'lab', openOrderId: orderLink } : { page: 'list' }));
   // Bumped by every menu navigation and used as the page's key, so clicking
   // the section you're already in starts it afresh (cleared search, today's
   // date, first tab ...) instead of doing nothing.
@@ -158,6 +159,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   if (mobile) {
     return (
       <MobileApp
+        initialLabOrderId={orderLink}
         onSignOut={onSignOut}
         onFullVersion={() => {
           storeMobilePref(false);
