@@ -27,6 +27,8 @@ import { TreatmentPlanPanel } from '../components/plans/TreatmentPlanPanel';
 import { LabOrderPanel } from '../components/lab/LabOrderPanel';
 import { PatientLabOrdersPanel } from '../components/lab/PatientLabOrdersPanel';
 import { PatientLabDevices } from '../components/lab/PatientLabDevices';
+import { usePatientLabDevices } from '../hooks/useLabOrders';
+import { localParts } from '../lib/labOrderStatus';
 import { usePatientDentition } from '../hooks/usePatientDentition';
 import { chartQuadrants, childDentition, hasChildDentition, positionOf, uneruptedPositions, type PositionState } from '../lib/dentition';
 import { deciduousAt, TOOTH_META } from '../data/toothMeta';
@@ -299,8 +301,8 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
     setOpenLabOrderIdState(id);
   };
   const sidePanelOpen = !!openPlanId || !!openLabOrderId;
-  // Bumped when a lab device is fitted, so the Materiali list reloads.
-  const [labDevicesKey, setLabDevicesKey] = useState(0);
+  // Fitted custom-made devices from labs: Materiali tab + chart printout.
+  const labDevices = usePatientLabDevices(patientId);
   // The predračun frame's height when it sits beside the chart: from where it
   // starts on the page down to the bottom of the window (12 px margin), so it
   // gets its own scrollbar. Null when it sits below the chart (narrow screen).
@@ -1624,6 +1626,14 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
             uneruptedFdis: unerupted,
           }}
           notesByFdi={notesByFdi}
+          labDevices={labDevices.devices.map((d) => ({
+            date: localParts(d.fittedAt).date,
+            work: d.work.join(', ') || 'Pripomoček po meri',
+            teeth: d.teeth,
+            lab: `${d.labName ?? '—'} · ${d.number}`,
+            materials: d.materials.map((m) => `${m.name} ${m.lot ?? ''}`.trim()).join('; '),
+            statement: d.statement ? `podpisal ${d.statement.signerName ?? '—'} (${d.statement.issuerName ?? ''})` : '—',
+          }))}
           materials={patientMaterials.usages.map((u) => ({
             date: visitDates[u.visitId] ?? u.createdAt.slice(0, 10),
             name: materialLabel(u),
@@ -2266,7 +2276,7 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
                   loadError={patientMaterials.error}
                 />
               )}
-              {activeTab === 'materiali' && mdrEnabled && <PatientLabDevices key={labDevicesKey} patientId={patientId} />}
+              {activeTab === 'materiali' && mdrEnabled && <PatientLabDevices devices={labDevices.devices} error={labDevices.error} />}
 
               {activeTab === 'storitve' && (
                 <div className="max-h-[220px] overflow-y-auto">
@@ -2294,7 +2304,7 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
                 orderId={openLabOrderId}
                 selectedTeeth={selectedTeeth}
                 currentVisitId={visitId ?? null}
-                onFitted={() => setLabDevicesKey((k) => k + 1)}
+                onFitted={() => void labDevices.reload()}
                 onClose={() => setOpenLabOrderId(null)}
               />
             </div>

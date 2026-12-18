@@ -32,6 +32,7 @@ export function StatementSection({ order, api, side }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<StatementUploadResult | null>(null);
+  const [sentText, setSentText] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Materials changed after the statement was prepared → prepare it again.
@@ -66,7 +67,26 @@ export function StatementSection({ order, api, side }: Props) {
           >
             Prenesi podpisano izjavo (PDF)
           </button>
+          {side === 'clinic' && (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={async () => {
+                setBusy('send');
+                setError(null);
+                setSentText(null);
+                const r = await api.sendStatementToPatient();
+                setBusy(null);
+                if (r.error) setError(r.error);
+                else setSentText(r.text ?? null);
+              }}
+              className="ml-2 rounded border border-[var(--accent,#2e6e62)] bg-white px-3 py-1.5 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#f0f7f5] disabled:opacity-50"
+            >
+              {busy === 'send' ? 'Pošiljam …' : 'Pošlji pacientu po e-pošti'}
+            </button>
+          )}
         </div>
+        {sentText && <p className="text-xs text-[var(--accent,#2e6e62)]">{sentText}</p>}
         {error && <p className="text-xs text-[var(--danger,#b3261e)]">{error}</p>}
       </div>
     );

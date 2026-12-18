@@ -47,6 +47,17 @@ export interface PrintedMaterial {
   teeth: string[];
 }
 
+/** A custom-made device from a dental lab, fitted on the patient (migration 090). */
+export interface PrintedLabDevice {
+  /** YYYY-MM-DD (local). */
+  date: string;
+  work: string;
+  teeth: string[];
+  lab: string;
+  materials: string;
+  statement: string;
+}
+
 interface ChartPrintSheetProps {
   practiceName: string | null;
   patient: ChartPrintPatient;
@@ -54,6 +65,8 @@ interface ChartPrintSheetProps {
   notesByFdi: Record<string, string>;
   /** Materials/devices used (MDR, migration 063), newest first. */
   materials?: PrintedMaterial[];
+  /** Fitted custom-made devices from dental labs. */
+  labDevices?: PrintedLabDevice[];
   /** Called once the browser's print dialog has closed. */
   onDone: () => void;
 }
@@ -76,7 +89,7 @@ function formatDate(iso: string): string {
   return y && m && d ? `${Number(d)}. ${Number(m)}. ${y}` : iso;
 }
 
-export function ChartPrintSheet({ practiceName, patient, chart, notesByFdi, materials = [], onDone }: ChartPrintSheetProps) {
+export function ChartPrintSheet({ practiceName, patient, chart, notesByFdi, materials = [], labDevices = [], onDone }: ChartPrintSheetProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState<{ scale: number; width: number; height: number } | null>(null);
@@ -194,6 +207,35 @@ export function ChartPrintSheet({ practiceName, patient, chart, notesByFdi, mate
                     <td className="pr-4">{m.lot ?? ''}</td>
                     <td className="pr-4">{m.serial ?? ''}</td>
                     <td>{m.expiry ? formatDate(m.expiry) : ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
+        )}
+        {labDevices.length > 0 && (
+          <>
+            <h2 className="mb-2 mt-6 text-[13px] font-bold">Pripomočki po meri (zobotehnični laboratorij)</h2>
+            <table className="text-[11px]">
+              <thead>
+                <tr className="text-left">
+                  <th className="pr-4">Vstavljeno</th>
+                  <th className="pr-4">Pripomoček</th>
+                  <th className="pr-4">Zob</th>
+                  <th className="pr-4">Laboratorij / nalog</th>
+                  <th className="pr-4">Materiali (LOT)</th>
+                  <th>Izjava</th>
+                </tr>
+              </thead>
+              <tbody>
+                {labDevices.map((d, i) => (
+                  <tr key={i} className="align-top">
+                    <td className="pr-4">{formatDate(d.date)}</td>
+                    <td className="pr-4">{d.work}</td>
+                    <td className="pr-4">{d.teeth.join(', ')}</td>
+                    <td className="pr-4">{d.lab}</td>
+                    <td className="pr-4">{d.materials}</td>
+                    <td>{d.statement}</td>
                   </tr>
                 ))}
               </tbody>

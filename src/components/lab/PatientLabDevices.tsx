@@ -1,5 +1,5 @@
 import { supabase } from '../../lib/supabase';
-import { usePatientLabDevices } from '../../hooks/useLabOrders';
+import type { FittedLabDevice } from '../../hooks/useLabOrders';
 
 // The patient record → Materiali tab (MDR): custom-made devices from dental
 // labs that were fitted on this patient (migration 090) — with the lab, the
@@ -20,8 +20,7 @@ async function openStatement(path: string, number: string) {
   a.remove();
 }
 
-export function PatientLabDevices({ patientId }: { patientId: string }) {
-  const { devices, error } = usePatientLabDevices(patientId);
+export function PatientLabDevices({ devices, error }: { devices: FittedLabDevice[]; error: string | null }) {
   if (error) return <p className="text-xs text-[var(--danger,#b3261e)]">Pripomočkov iz laboratorija ni mogoče naložiti: {error}</p>;
   if (devices.length === 0) return null;
   return (

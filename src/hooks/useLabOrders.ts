@@ -634,6 +634,14 @@ export function useLabOrder(orderId: string) {
     return data as StatementUploadResult;
   }
 
+  /** The signed statement to the patient by email (practice; send-lab-statement). */
+  async function sendStatementToPatient(): Promise<{ text?: string; error?: string }> {
+    const { data, error: fnError } = await supabase.functions.invoke('send-lab-statement', { body: { orderId } });
+    if (fnError) return { error: await functionError(fnError) };
+    const r = data as { sent: boolean; to?: string; reason?: string };
+    return r.sent ? { text: `Izjava je poslana pacientu (${r.to}).` } : { error: r.reason ?? 'Izjave ni bilo mogoče poslati.' };
+  }
+
   /** A short-lived download link for a statement PDF (RLS on the bucket). */
   async function statementUrl(path: string, fileName: string): Promise<string | null> {
     const { data } = await supabase.storage.from('lab-orders').createSignedUrl(path, 300, { download: fileName });
@@ -667,6 +675,7 @@ export function useLabOrder(orderId: string) {
     prepareStatement,
     uploadStatement,
     statementUrl,
+    sendStatementToPatient,
     send: () => rpc('send_lab_order', { p_order_id: orderId }, 'sent'),
     cancel: (reason: string) => rpc('cancel_lab_order', { p_order_id: orderId, p_reason: reason }, null),
     returnToLab: (note: string, dueAt: string | null) =>

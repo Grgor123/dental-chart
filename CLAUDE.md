@@ -649,9 +649,9 @@ and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
 delivery note code, see "Skladišče — delivery note code"; 084–088 the code-review
 fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
-"Online booking"; 090–092 lab orders, see "Lab orders (Laboratorij)"). `supabase/schema.sql`
+"Online booking"; 090–093 lab orders, see "Lab orders (Laboratorij)"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(092 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(093 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5759,8 +5759,8 @@ verification ON).
 ### Lab orders (Laboratorij) — phase 1
 
 **Status: built and tested by Gregor on localhost (2026-12-18)** — migrations
-090–092 run; `lab-invite`, `lab-order-notify`, `lab-statement` deployed to the
-dev project; isolation 192/192 (sections 4aj, 4ak). Pilot lab: **Dentalway
+090–093 run; `lab-invite`, `lab-order-notify`, `lab-statement`, `send-lab-statement`
+deployed to the dev project; isolation 192/192 (sections 4aj, 4ak). Pilot lab: **Dentalway
 d.o.o. (Jaka)**. Replaces the paper "Naročilo / Del. nalog" form between the
 dentist and the dental technician, and gives the lab the MDR statement for a
 custom-made device (Annex XIII). Gregor's choices: no patient data by email
@@ -5862,7 +5862,7 @@ upgrade later (full MDR + materials for labs).
   (run with `LAB_EMAIL` / `LAB_PASSWORD`: a lab account sees no patients,
   visits, appointments, invoices, images, labs list, patient links, drafts;
   can't create orders or labs) — passed 2026-12-18 (192/192).
-- **Phone and scanning** (step 8, 2026-12-18 — not yet tested on the phone):
+- **Phone and scanning** (step 8, 2026-12-18 — tested by Gregor on the phone):
   practice phone → Skeniraj → **"Laboratorijski nalog"**
   (`mobile/scan/LabOrderMode.tsx`): scan the box label (or open its QR link
   with the phone's own camera — `App.tsx` opens `MobileApp` with
@@ -5874,14 +5874,21 @@ upgrade later (full MDR + materials for labs).
   one is remembered on the material picked; `raw_code` stored on the line.
   Labels printed from localhost carry a localhost link — test the phone on the
   live app (camera needs HTTPS).
-- **Still to do** (plan): the device on the chart printout; sending the signed
-  statement to the patient by email; attachments on the order (photos, X-rays
+- **Patient's copy and printout** (2026-12-18, tested): "Pošlji pacientu po
+  e-pošti" in the signed-statement box (`send-lab-statement`, migration 093 —
+  email type `lab_statement`, through `sendPdfCopy`, refused without an
+  address / after unsubscribing, shown in Sporočila as "Izjava za pripomoček po
+  meri"); the A4 chart printout lists fitted devices ("Pripomočki po meri
+  (zobotehnični laboratorij)", `ChartPrintSheet` `labDevices`). Signing stays
+  on the computer — the SIGEN-CA certificate isn't on a phone (a remote
+  qualified signature would need a provider; not chosen).
+- **Still to do** (plan): attachments on the order (photos, X-rays
   as JPEG without the DICOM header; large scans need another channel); the
   lab's price list and invoices; proXSign one-click signing; the lab's own
   stock.
 
-**Deploy**: `lab-invite`, `lab-order-notify`, `lab-statement` (default JWT
-verification ON).
+**Deploy**: `lab-invite`, `lab-order-notify`, `lab-statement`, `send-lab-statement`
+(default JWT verification ON).
 
 ### Code review 2026-12-08
 
@@ -7177,7 +7184,7 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-18 (lab orders phase 1, steps 0–8 — step 8 phone scanning not yet tested on the phone: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
+*Last updated: 2026-12-18 (lab orders phase 1, steps 0–8 — step 8 tested on the phone; statement to the patient by email, device on the chart printout — migration 093: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
 
 *Previous entry: 2026-12-17 (testing groups A–I all passed; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
 

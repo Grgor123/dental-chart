@@ -67,6 +67,8 @@ function emailToMessage(row: Row): PatientMessage {
       ? `Napisano ročno${row.sent_by_name ? ` (${row.sent_by_name as string})` : ''}`
       : type === 'marketing_consent'
         ? 'Prošnja za soglasje'
+        : type === 'lab_statement'
+          ? 'Izjava za pripomoček po meri'
         : type in TEMPLATE_DEFS
           ? TEMPLATE_DEFS[type as TemplateKey].label
           : 'E-pošta';
