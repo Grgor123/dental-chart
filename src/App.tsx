@@ -14,6 +14,9 @@ import { InvoiceEditor } from './pages/InvoiceEditor';
 import { StatusShowcase } from './pages/StatusShowcase';
 import { PatientPageMockup } from './pages/PatientPageMockup';
 import { PracticeProvider, usePracticeContext } from './contexts/PracticeContext';
+import { LabApp } from './pages/lab/LabApp';
+import { LabOrders } from './pages/LabOrders';
+import { loadPatientListItem } from './hooks/usePatients';
 import { AppNavContext } from './contexts/AppNavContext';
 import { Warehouse } from './pages/Warehouse';
 import { MobileApp } from './pages/MobileApp';
@@ -46,7 +49,8 @@ const DEV_PAGE = import.meta.env.VITE_DEV_PAGE;
 // several call sites key off them directly.
 type Route =
   | { page: 'list' }
-  | { page: 'chart'; patientId: string; patientLabel: string; patient: PatientListItem }
+  | { page: 'chart'; patientId: string; patientLabel: string; patient: PatientListItem; openLabOrderId?: string }
+  | { page: 'lab'; openOrderId?: string }
   | { page: 'calendar' }
   | { page: 'email' }
   | { page: 'settings'; section?: string }
@@ -114,10 +118,23 @@ function storeMobilePref(mobile: boolean) {
   }
 }
 
+/** A lab order link from an email (?nalog=<id>, migration 090) — read once and
+    removed from the address bar. */
+function takeOrderLink(): string | null {
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('nalog');
+  if (!id) return null;
+  params.delete('nalog');
+  const rest = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
+  return /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+}
+
 function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
-  const { loading, error } = usePracticeContext();
-  const [mobile, setMobile] = useState(initialMobile);
-  const [route, setRoute] = useState<Route>({ page: 'list' });
+  const { loading, error, kind } = usePracticeContext();
+  const [orderLink] = useState(takeOrderLink);
+  const [mobile, setMobile] = useState(() => (orderLink ? false : initialMobile()));
+  const [route, setRoute] = useState<Route>(() => (orderLink ? { page: 'lab', openOrderId: orderLink } : { page: 'list' }));
   // Bumped by every menu navigation and used as the page's key, so clicking
   // the section you're already in starts it afresh (cleared search, today's
   // date, first tab ...) instead of doing nothing.
@@ -135,6 +152,8 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
 
   if (loading) return null;
   if (error) return <p className="p-6 text-sm text-[var(--danger,#b3261e)]">{error}</p>;
+  // A dental lab's account gets the lab app (migration 090), never the practice's.
+  if (kind === 'lab') return <LabApp onSignOut={onSignOut} initialOrderId={orderLink} />;
 
   if (mobile) {
     return (
@@ -170,12 +189,22 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   const goSettings = () => go({ page: 'settings' });
   const goInvoices = () => go({ page: 'invoices' });
   const goWarehouse = () => go({ page: 'warehouse' });
+  const goLab = () => go({ page: 'lab' });
+  async function openLabOrder(patientId: string, orderId: string) {
+    const patient = await loadPatientListItem(patientId);
+    if (!patient) return;
+    confirmLeave(() => {
+      leaveGuard.current = null;
+      setRoute({ page: 'chart', patientId, patientLabel: `${patient.lastName} ${patient.firstName}`, patient, openLabOrderId: orderId });
+      setNavCount((n) => n + 1);
+    });
+  }
   // From any page (Skladišče's "+ Prodaja" …): back returns to that page.
   const openInvoice = (invoiceId: string, options?: { sale?: boolean }) =>
     setRoute((from) => ({ page: 'invoice', invoiceId, returnTo: from.page === 'invoice' ? from.returnTo : from, sale: options?.sale }));
 
   return (
-    <AppNavContext.Provider value={{ goWarehouse, openInvoice, setLeaveGuard, confirmLeave, goMobile }}>
+    <AppNavContext.Provider value={{ goWarehouse, goLab, openInvoice, setLeaveGuard, confirmLeave, goMobile }}>
       {page()}
       {pendingLeave && (
         <ConfirmDialog
@@ -206,6 +235,22 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
           onNavigateSettings={goSettings}
           onNavigateInvoices={goInvoices}
           onNavigateWarehouse={goWarehouse}
+        />
+      );
+    }
+
+    if (route.page === 'lab') {
+      return (
+        <LabOrders
+          key={navCount}
+          initialOrderId={route.openOrderId}
+          onOpenOrder={openLabOrder}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoices={goInvoices}
         />
       );
     }
@@ -262,6 +307,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
           patientId={route.patientId}
           patientLabel={route.patientLabel}
           patient={route.patient}
+          initialLabOrderId={route.openLabOrderId}
           onBack={goList}
           onSignOut={onSignOut}
           onNavigateCalendar={goCalendar}

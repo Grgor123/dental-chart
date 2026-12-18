@@ -1140,6 +1140,129 @@ async function main() {
     }
   }
 
+  // 4aj. Lab orders (090_lab_orders.sql) — labs, orders and everything on an
+  // order stay inside the practice (and, once sent, its lab). Account 2
+  // makes its own lab + draft order; account 1 must not see or act on it, and
+  // account 2 can't add a lab or an order to account 1's practice.
+  let verifyOrderId = null;
+  if (account1PracticeId) {
+    const { error: foreignLabError } = await client2
+      .from('labs')
+      .insert({ practice_id: account1PracticeId, name: 'Spoofed lab' });
+    check("account 2 cannot add a lab to account 1's practice", !!foreignLabError, foreignLabError ? foreignLabError.message : 'insert unexpectedly succeeded');
+  }
+  if (foreignPatientId) {
+    const { data: anyLab } = await client2.from('labs').select('id').limit(1).maybeSingle();
+    const { error: foreignOrderError } = await client2.rpc('create_lab_order', {
+      p_patient_id: foreignPatientId,
+      p_lab_id: anyLab?.id ?? '00000000-0000-0000-0000-000000000000',
+    });
+    check("account 2 cannot create a lab order for account 1's patient", !!foreignOrderError, foreignOrderError ? foreignOrderError.message : 'rpc unexpectedly succeeded');
+  }
+  if (newPatient && account2Membership) {
+    let { data: verifyLab } = await client2.from('labs').select('id').eq('name', 'Verify Lab').limit(1).maybeSingle();
+    if (!verifyLab) {
+      const created = await client2
+        .from('labs')
+        .insert({ practice_id: account2Membership.practice_id, name: 'Verify Lab' })
+        .select('id')
+        .single();
+      verifyLab = created.data;
+      check('account 2 can add its own lab', !created.error, created.error?.message);
+    }
+    if (verifyLab) {
+      const { error: linkSpoofError } = await client2
+        .from('labs')
+        .update({ lab_practice_id: account1PracticeId })
+        .eq('id', verifyLab.id);
+      check('account 2 cannot link its lab to another tenant by hand', !!linkSpoofError, linkSpoofError ? linkSpoofError.message : 'update unexpectedly succeeded');
+
+      const { data: orderId, error: orderError } = await client2.rpc('create_lab_order', {
+        p_patient_id: newPatient.id,
+        p_lab_id: verifyLab.id,
+      });
+      check('account 2 can create a lab order for its own patient', !orderError, orderError?.message);
+      verifyOrderId = orderId ?? null;
+    }
+  }
+  if (verifyOrderId) {
+    const { data: o1 } = await client1.from('lab_orders').select('id').eq('id', verifyOrderId);
+    check("account 1 cannot see account 2's lab order", (o1?.length ?? 0) === 0, `returned ${o1?.length ?? 0} rows`);
+    const { data: p1 } = await client1.from('lab_order_patients').select('order_id').eq('order_id', verifyOrderId);
+    check("account 1 cannot see which patient account 2's order is for", (p1?.length ?? 0) === 0, `returned ${p1?.length ?? 0} rows`);
+    const { error: itemError } = await client1
+      .from('lab_order_items')
+      .insert({ order_id: verifyOrderId, practice_id: account1PracticeId, description: 'Spoofed' });
+    check("account 1 cannot add a line to account 2's order", !!itemError, itemError ? itemError.message : 'insert unexpectedly succeeded');
+    const { error: fileError } = await client1
+      .from('lab_order_files')
+      .insert({ order_id: verifyOrderId, practice_id: account1PracticeId, side: 'clinic', name: 'x', storage_path: `${verifyOrderId}/x.pdf` });
+    check("account 1 cannot attach a file to account 2's order", !!fileError, fileError ? fileError.message : 'insert unexpectedly succeeded');
+    const { error: upError } = await client1.storage
+      .from('lab-orders')
+      .upload(`${verifyOrderId}/spoof.txt`, new Blob(['x'], { type: 'text/plain' }));
+    check("account 1 cannot upload into account 2's order folder", !!upError, upError ? upError.message : 'upload unexpectedly succeeded');
+    const { error: msgError } = await client1.rpc('add_lab_order_message', { p_order_id: verifyOrderId, p_body: 'Spoofed' });
+    check("account 1 cannot write a message on account 2's order", !!msgError, msgError ? msgError.message : 'rpc unexpectedly succeeded');
+    const { error: cancelError } = await client1.rpc('cancel_lab_order', { p_order_id: verifyOrderId, p_reason: 'x' });
+    check("account 1 cannot cancel account 2's order", !!cancelError, cancelError ? cancelError.message : 'rpc unexpectedly succeeded');
+    const { error: sendError } = await client1.rpc('send_lab_order', { p_order_id: verifyOrderId });
+    check("account 1 cannot send account 2's order", !!sendError, sendError ? sendError.message : 'rpc unexpectedly succeeded');
+    const { error: completeError } = await client2.rpc('complete_lab_order', {
+      p_order_id: verifyOrderId,
+      p_statement_id: '00000000-0000-0000-0000-000000000000',
+    });
+    check('a signed-in user cannot complete an order (service role only)', !!completeError, completeError ? completeError.message : 'rpc unexpectedly succeeded');
+    const { error: directError } = await client2.from('lab_orders').update({ status: 'completed' }).eq('id', verifyOrderId);
+    check('account 2 cannot set an order status by hand', !!directError, directError ? directError.message : 'update unexpectedly succeeded');
+    const { error: readError } = await client1.rpc('mark_lab_order_read', { p_order_id: verifyOrderId });
+    check("account 1 cannot mark account 2's order as read (091)", !!readError, readError ? readError.message : 'rpc unexpectedly succeeded');
+    // The draft goes (lines and the patient link cascade).
+    await client2.from('lab_orders').delete().eq('id', verifyOrderId);
+  }
+  {
+    const { data: s2 } = await client2.from('lab_statements').select('id').limit(5);
+    check("account 2 reads no lab statements (it has no orders at a lab)", (s2?.length ?? 0) === 0, `returned ${s2?.length ?? 0} rows`);
+  }
+
+  // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
+  // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
+  // practice: no patients, visits, appointments, invoices, images, labs list,
+  // patient links of orders, drafts; it can't create orders or labs.
+  if (process.env.LAB_EMAIL && process.env.LAB_PASSWORD) {
+    const labClient = freshClient();
+    const { error: labSignInError } = await labClient.auth.signInWithPassword({
+      email: process.env.LAB_EMAIL,
+      password: process.env.LAB_PASSWORD,
+    });
+    check('sign in as the lab account', !labSignInError, labSignInError?.message);
+    if (!labSignInError) {
+      for (const table of ['patients', 'visits', 'tooth_records', 'appointments', 'invoices', 'patient_images', 'labs', 'lab_order_patients', 'therapists']) {
+        const { data } = await labClient.from(table).select('*').limit(5);
+        check(`the lab sees no ${table}`, (data?.length ?? 0) === 0, `returned ${data?.length ?? 0} rows`);
+      }
+      const { data: drafts } = await labClient.from('lab_orders').select('id').eq('status', 'draft');
+      check('the lab sees no draft orders', (drafts?.length ?? 0) === 0, `returned ${drafts?.length ?? 0} rows`);
+      if (foreignPatientId) {
+        const { error: labOrderError } = await labClient.rpc('create_lab_order', {
+          p_patient_id: foreignPatientId,
+          p_lab_id: '00000000-0000-0000-0000-000000000000',
+        });
+        check('the lab cannot create an order', !!labOrderError, labOrderError ? labOrderError.message : 'rpc unexpectedly succeeded');
+      }
+      const { data: labMembership } = await labClient.from('practice_members').select('practice_id').limit(1).maybeSingle();
+      const { error: labLabError } = await labClient.from('labs').insert({ practice_id: labMembership?.practice_id, name: 'Spoofed' });
+      check('the lab cannot add a lab to a practice list', !!labLabError, labLabError ? labLabError.message : 'insert unexpectedly succeeded');
+      if (account1PracticeId) {
+        const { error: labSettingsError } = await labClient
+          .from('lab_settings')
+          .upsert({ practice_id: account1PracticeId, legal_name: 'Spoofed' });
+        check("the lab cannot write lab settings for another tenant", !!labSettingsError, labSettingsError ? labSettingsError.message : 'upsert unexpectedly succeeded');
+      }
+      await labClient.auth.signOut();
+    }
+  }
+
   // Cleanup: remove the test rows in account 2's throwaway practice,
   // so repeated runs don't pile up test rows (the appointment goes with the
   // patient — on delete cascade).

@@ -1,3 +1,4 @@
+import { searchLabRecall, type LabRecallHit } from '../../hooks/useLabOrders';
 import { useState } from 'react';
 import { usePracticeContext } from '../../contexts/PracticeContext';
 import {
@@ -84,6 +85,8 @@ export function MaterialsSection() {
   const [stockHits, setStockHits] = useState<(MaterialItem & { supply: SupplySource | null })[]>([]);
   // The deliveries that brought the product / LOT in (Skladišče receipts).
   const [receipts, setReceipts] = useState<RecallReceipt[]>([]);
+  // Lab materials (LOT / CE) on custom-made devices (migration 090).
+  const [labHits, setLabHits] = useState<LabRecallHit[]>([]);
   const { rooms } = useRooms();
   // MDR switch off: stock only — no recall, no MDR columns.
   const mdrEnabled = useMaterialSettings().settings.mdrEnabled;
@@ -104,11 +107,13 @@ export function MaterialsSection() {
       return;
     }
     setSearching(true);
-    const [result, inStock, delivered] = await Promise.all([
+    const [result, inStock, delivered, fromLabs] = await Promise.all([
       searchMaterialRecall(code, lotQuery),
       searchStockForRecall(code, lotQuery),
       searchRecallReceipts(code, lotQuery),
+      searchLabRecall(product.trim() && !scanned ? product : '', lotQuery),
     ]);
+    setLabHits(fromLabs.hits);
     setStockHits(inStock);
     setReceipts(delivered);
     setSearching(false);
@@ -274,7 +279,9 @@ export function MaterialsSection() {
           )}
           {hits &&
             (hits.length === 0 ? (
-              <p className="text-sm italic text-[var(--muted,#6f7c79)]">{receipts.length ? 'Noben pacient tega še ni prejel.' : 'Ni zadetkov.'}</p>
+              labHits.length === 0 && (
+                <p className="text-sm italic text-[var(--muted,#6f7c79)]">{receipts.length ? 'Noben pacient tega še ni prejel.' : 'Ni zadetkov.'}</p>
+              )
             ) : (
               <>
                 <p className="text-xs text-[var(--ink-soft,#45524f)]">
@@ -337,6 +344,48 @@ export function MaterialsSection() {
                 </div>
               </>
             ))}
+          {hits && labHits.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <h3 className="text-sm font-semibold text-[var(--ink,#1c2624)]">
+                Iz zobotehničnih laboratorijev ({labHits.length}) — pripomočki po meri pri {new Set(labHits.map((h) => h.patientId)).size}{' '}
+                {new Set(labHits.map((h) => h.patientId)).size === 1 ? 'pacientu' : 'pacientih'}
+              </h3>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--line,#ccd6d4)] text-[var(--ink-soft,#45524f)]">
+                      <th className="py-1.5 pr-3 font-semibold">Pacient</th>
+                      <th className="py-1.5 pr-3 font-semibold">Material</th>
+                      <th className="py-1.5 pr-3 font-semibold">LOT</th>
+                      <th className="py-1.5 pr-3 font-semibold">Zobje</th>
+                      <th className="py-1.5 pr-3 font-semibold">Nalog / laboratorij</th>
+                      <th className="py-1.5 pr-3 font-semibold">Vstavljeno</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {labHits.map((h) => (
+                      <tr key={h.key} className="border-b border-[var(--line,#ccd6d4)] align-top text-[var(--ink,#1c2624)]">
+                        <td className="py-1.5 pr-3">{h.patientName}</td>
+                        <td className="py-1.5 pr-3">
+                          {h.material}
+                          <span className="block text-[var(--muted,#6f7c79)]">{[h.manufacturer, h.ceMark].filter(Boolean).join(' · ')}</span>
+                        </td>
+                        <td className="py-1.5 pr-3 font-mono">{h.lot ?? '—'}</td>
+                        <td className="py-1.5 pr-3">{h.teeth.join(', ')}</td>
+                        <td className="py-1.5 pr-3">
+                          {h.orderNumber}
+                          <span className="block text-[var(--muted,#6f7c79)]">{h.labName ?? '—'}</span>
+                        </td>
+                        <td className="py-1.5 pr-3 whitespace-nowrap">
+                          {h.fittedAt ? new Date(h.fittedAt).toLocaleDateString('sl-SI', { timeZone: 'Europe/Ljubljana' }) : <span className="text-[#8a5a00]">še ne (nalog odprt)</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </section>
       )}
 

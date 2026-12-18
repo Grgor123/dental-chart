@@ -115,6 +115,12 @@ function rowToPatientListItem(row: Record<string, unknown>): PatientListItem {
 //
 // Every Supabase call lives here, not in PatientList.tsx/PatientChart.tsx
 // directly, per CLAUDE.md's own "Coding Conventions" rule.
+/** One patient as a list item (e.g. to open a record from the Laboratorij page). */
+export async function loadPatientListItem(patientId: string): Promise<PatientListItem | null> {
+  const { data } = await supabase.from('patients').select(PATIENT_COLUMNS).eq('id', patientId).maybeSingle();
+  return data ? rowToPatientListItem(data as Record<string, unknown>) : null;
+}
+
 export function usePatients() {
   const { practiceId } = usePracticeContext();
   const [patients, setPatients] = useState<PatientListItem[]>([]);

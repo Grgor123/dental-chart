@@ -181,6 +181,14 @@ src/
       DeviceCaptureDialog.tsx  # "Prevzemi iz CLINIVIEW" (waiting for X-rays)
       ImageInboxDialog.tsx     # "Nerazvrščeni posnetki" — both: see "X-ray
                                 # software helper"
+    lab/                       # Lab orders — see "Lab orders (Laboratorij)"
+      PatientLabOrdersPanel.tsx # patient record → Laboratorij tab
+      LabOrderPanel.tsx        # one order beside the chart (practice)
+      LabOrderLabView.tsx      # one order in the lab's app
+      LabOrderTimeline.tsx     # statuses + in-app chat (both sides)
+      StatementSection.tsx     # MDR statement: prepare / upload / signed
+      PatientLabDevices.tsx    # Materiali tab: fitted custom-made devices
+      UnreadBadge.tsx          # "💬 2 novi sporočili"
     materials/
       ScanParts.tsx            # Scan field (scanner + camera), confirmation
                                 # card (new product, FEFO, expired, room)
@@ -412,6 +420,10 @@ src/
     MobileApp.tsx               # Phone version for staff (calendar; Sporočila
                                 # and Skeniraj later) — see "Phone version
                                 # for staff"
+    LabOrders.tsx               # Menu "Laboratorij": every lab order
+    lab/LabApp.tsx              # The app a dental LAB's account gets
+                                # (Nalogi · Materiali · Nastavitve) — both:
+                                # see "Lab orders (Laboratorij)"
 ```
 
 `tools/imaging-helper/` is the Windows tray program "Prevzem slik" (C# 5,
@@ -637,9 +649,9 @@ and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
 delivery note code, see "Skladišče — delivery note code"; 084–088 the code-review
 fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
-"Online booking"). `supabase/schema.sql`
+"Online booking"; 090–092 lab orders, see "Lab orders (Laboratorij)"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(089 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(092 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5744,6 +5756,122 @@ via an external tool, since the treatment is clinical data.
 **Deploy**: `send-aftercare-email`, `email-template-preview` (default JWT
 verification ON).
 
+### Lab orders (Laboratorij) — phase 1
+
+**Status: built and tested by Gregor on localhost (2026-12-18)** — migrations
+090–092 run; `lab-invite`, `lab-order-notify`, `lab-statement` deployed to the
+dev project; isolation 192/192 (sections 4aj, 4ak). Pilot lab: **Dentalway
+d.o.o. (Jaka)**. Replaces the paper "Naročilo / Del. nalog" form between the
+dentist and the dental technician, and gives the lab the MDR statement for a
+custom-made device (Annex XIII). Gregor's choices: no patient data by email
+(email only for a NEW order; everything else is the chat in the app); the lab
+sees the patient's **initials, age and sex**, never the name; the lab signs the
+statement with a **qualified SIGEN-CA** signature; QR label on the box; one
+project and database (a lab is its own tenant); basic lab use free, a paid
+upgrade later (full MDR + materials for labs).
+
+- **Labs are tenants** (`practices.kind` 'clinic' / 'lab', `current_practice_kind()`).
+  A lab account never sees patients, charts, invoices — RLS everywhere is still
+  `practice_id = current_practice_id()`; on order tables `practice_id` is the
+  PRACTICE and `lab_practice_id` the lab, access through `lab_order_side()`
+  ('clinic' / 'lab', never a draft for the lab). `App.tsx` sends a lab account
+  to `pages/lab/LabApp.tsx`.
+- **Nastavitve → Laboratoriji** (`LabsSection.tsx`, `useLabs.ts`; owners edit):
+  the practice's labs (`labs`: name, address, email, phone, JAZMP no., note;
+  archive, no delete) and each one's account state. "Povabi v aplikacijo" →
+  `lab-invite`: a new address gets a `lab_invitations` row first, then
+  `generateLink('invite')` — the signup trigger `handle_new_user_practice()`
+  creates the lab tenant (kind 'lab', `lab_settings` from the lab row, no price
+  list / aftercare seeds) and links `labs.lab_practice_id`; an address of an
+  existing LAB account is just linked (`link_lab()`, service role); an address
+  of a practice is refused. Emails `lab_invite` / `lab_connected` in
+  `_shared/account.ts`.
+- **Lab app** (`LabApp.tsx`): **Nalogi** (filters Odprti / Novi / Zamujajo /
+  Zaključeni / Vsi with counts, by practice), **Materiali** (`lab_materials`:
+  name, manufacturer, CE — quick pick), **Nastavitve** (Podatki laboratorija =
+  `lab_settings` for the statement, Moj profil, Uporabniki — the lab owner
+  invites technicians through `practice-users`).
+- **Order on the patient record** (Frame 3 → **Laboratorij** tab,
+  `PatientLabOrdersPanel`; opens beside the chart like a predračun,
+  `LabOrderPanel`, autosaved draft): `create_lab_order()` (number
+  `LN-YYYY-NNNN` per practice; initials / age / sex from the patient, clinic
+  from the default issuer, prescriber from the patient's therapist); lab,
+  dentist, teeth ("+ izbrani na karti" or typed), shade (VITA list), shape
+  □○△, due date + time, payer, "Priloženo" (the paper form's boxes + digital
+  scan), work lines, note. Which patient: `lab_order_patients` (practice only).
+  **Natisni nalog** (A4 in the paper form's layout, teeth circled, QR) and
+  **Natisni nalepko** (box label: number, QR `/?nalog=<id>`, initials, due
+  date) — `lib/labOrderPrint.ts`.
+- **Statuses** (`lib/labOrderStatus.ts`, only through functions — guard
+  `guard_lab_order`): draft → `send_lab_order` (needs a connected lab, a line,
+  a due date) → sent → `accept_lab_order` (lab; may set another date) →
+  accepted → `lab_order_to_tryin` → tryin → practice: **"Delo ustreza"**
+  (`approve_lab_order`, 092 — the work stays at the practice, the lab only
+  signs) or **"Vrni v laboratorij (popravki)"** (`lab_order_return`) → … →
+  completed (only `complete_lab_order()`, service role, after a verified
+  statement) → received (`receive_lab_order`, skipped when approved) →
+  **fitted** (`fit_lab_order`: visit + teeth). Also `change_lab_order_due`
+  (both sides), `cancel_lab_order` (with a reason), `set_lab_work_order` (lab).
+  Practice page labels: V laboratoriju / Na preizkusu / **Za vstavitev** /
+  Zaključeni (= fitted or cancelled); for the lab "Zaključeno" ends it.
+- **Conversation in the app** (Gregor): `lab_order_events` = statuses +
+  messages (`add_lab_order_message`), live via Realtime (091 adds the table to
+  `supabase_realtime`); **unread = messages from the other side** since
+  `lab_order_reads.read_at` (`mark_lab_order_read`, `lab_orders_unread()`),
+  shown as "💬 2 novi sporočili". `lab-order-notify` emails ONLY "sent" (no
+  patient data: practice, order number, link `?nalog=<id>`; `App.tsx`
+  `takeOrderLink()` opens it on both sides).
+- **Lab's work** (`LabOrderLabView`): its work order number, materials with
+  LOT / expiry / quantity (`lab_order_materials`, from `lab_materials` or
+  typed; only while accepted / tryin), try-in, other due date, chat.
+- **Statement (MDR Annex XIII)** — `lab-statement` function +
+  `_shared/lab/statementPdf.ts` / `pdfSignature.ts`, `StatementSection.tsx`:
+  "Pripravi izjavo" builds the PDF (lab details, order, lines, teeth, shade,
+  materials with CE / LOT, prescriber, initials; **empty signature field lower
+  left**; the statement id in the PDF keywords + printed small) into
+  `lab-orders/<order>/statements/`; the lab signs it in **Acrobat Reader** with
+  SIGEN-CA and uploads it; the function checks the CMS signature over the
+  ByteRange (pkijs), that it covers the whole file, a **qualified** certificate
+  chaining to **SI-TRUST Root**, and that the keywords carry THIS statement's
+  id (Acrobat rewrites the whole file — linearized — when signing, so a byte
+  prefix check doesn't work; the document properties survive). Then the signed
+  PDF is stored, the statement locked (`guard_lab_statement`) and the order
+  completed. Wording is Claude's DRAFT — **Jaka must review it**. Not done:
+  revocation (OCSP / CRL); more than one page.
+  **pkijs gotcha (live):** in the Supabase Edge runtime pkijs can't find its
+  engine ("Please call 'setEngine' …"), and a `setEngine` at module load
+  crashed the worker — pass `new pkijs.CryptoEngine({ crypto: globalThis.crypto })`
+  to every `verify()` call instead.
+- **Fitted** ("Vstavljeno", `fit_lab_order` on the open visit + teeth): the
+  patient's **Materiali** tab lists "Pripomočki po meri (laboratorij)"
+  (`PatientLabDevices`: work, teeth, lab, LOTs, signed statement download);
+  **Sledljivost (odpoklic)** also searches `lab_order_materials`
+  (`searchLabRecall`) → "Iz zobotehničnih laboratorijev".
+- **Menu "Laboratorij"** (`pages/LabOrders.tsx`, `AppNavContext.goLab`): every
+  order with filters, search, unread; a row opens the patient with the order
+  beside the chart (`loadPatientListItem`, route `chart.openLabOrderId`).
+- **Storage**: private bucket `lab-orders`, folder = order id
+  (`lab_order_folder_side()` — never casts a non-uuid folder); browsers can't
+  write `statements/`.
+- **Gotcha found here:** a Supabase query (`supabase.rpc(...)`,
+  `.from(...).update(...)`) is only SENT when awaited / then-ed — `void
+  supabase.rpc(...)` does nothing (the read marks were never saved).
+- **Tenant isolation**: 4aj (labs / orders / lines / files / storage /
+  messages / status not reachable across practices; no hand-set status or
+  link; `complete_lab_order` service role only; read marks — 091) and 4ak
+  (run with `LAB_EMAIL` / `LAB_PASSWORD`: a lab account sees no patients,
+  visits, appointments, invoices, images, labs list, patient links, drafts;
+  can't create orders or labs) — passed 2026-12-18 (192/192).
+- **Still to do** (plan): step 8 — phone scanning of the box label and of the
+  lab's material codes; the device on the chart printout; sending the signed
+  statement to the patient by email; attachments on the order (photos, X-rays
+  as JPEG without the DICOM header; large scans need another channel); the
+  lab's price list and invoices; proXSign one-click signing; the lab's own
+  stock.
+
+**Deploy**: `lab-invite`, `lab-order-notify`, `lab-statement` (default JWT
+verification ON).
+
 ### Code review 2026-12-08
 
 **Status: fixed, migration 084 run, isolation 162/162 (section 4ai added).**
@@ -7038,7 +7166,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-17 (testing groups A–I all passed; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
+*Last updated: 2026-12-18 (lab orders phase 1, steps 0–7: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
+
+*Previous entry: 2026-12-17 (testing groups A–I all passed; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
 
 *Previous entry: 2026-12-09, evening (code review round 10 — materials, phone app, readers, X-ray helper 1.1; 10 rounds, 94 fixes — the whole code base reviewed once; see "Code review 2026-12-08").*
 

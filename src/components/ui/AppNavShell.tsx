@@ -27,6 +27,7 @@ const SUBMENU_ITEMS = [
   { key: 'storitve', label: 'Storitve' },
   { key: 'racuni', label: 'Računi' },
   { key: 'skladisce', label: 'Skladišče' },
+  { key: 'laboratorij', label: 'Laboratorij' },
   { key: 'sporocila', label: 'Sporočila' },
   { key: 'eposta', label: 'E-pošta' },
   { key: 'nastavitve', label: 'Nastavitve' },
@@ -153,7 +154,9 @@ export function AppNavShell({
                         ? onNavigateInvoices
                         : key === 'skladisce'
                           ? goWarehouse
-                          : undefined
+                          : key === 'laboratorij'
+                            ? nav.goLab
+                            : undefined
             }
             className={`rounded-full px-3 py-1.5 text-sm font-medium ${
               key === activeSubmenu

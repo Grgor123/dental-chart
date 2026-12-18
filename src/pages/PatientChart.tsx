@@ -24,6 +24,9 @@ import { SignVisitModal } from '../components/chart/SignVisitModal';
 import { PatientConsentsPanel } from '../components/consents/PatientConsentsPanel';
 import { PatientPlansPanel } from '../components/plans/PatientPlansPanel';
 import { TreatmentPlanPanel } from '../components/plans/TreatmentPlanPanel';
+import { LabOrderPanel } from '../components/lab/LabOrderPanel';
+import { PatientLabOrdersPanel } from '../components/lab/PatientLabOrdersPanel';
+import { PatientLabDevices } from '../components/lab/PatientLabDevices';
 import { usePatientDentition } from '../hooks/usePatientDentition';
 import { chartQuadrants, childDentition, hasChildDentition, positionOf, uneruptedPositions, type PositionState } from '../lib/dentition';
 import { deciduousAt, TOOTH_META } from '../data/toothMeta';
@@ -212,6 +215,8 @@ interface PatientChartProps {
   patientLabel: string;
   /** The whole selected patient record — PatientList.tsx already has this in memory (usePatients()), so Frame 2 below can render real fields immediately with no extra fetch. */
   patient: PatientListItem;
+  /** A lab order to open beside the chart at once (menu Laboratorij, migration 090). */
+  initialLabOrderId?: string;
   /** Back to the patient list — flushes any pending edits first, same as onSignOut below. */
   onBack: () => void;
   onSignOut: () => void;
@@ -258,7 +263,7 @@ function sameTarget(a: Target, b: Target): boolean {
 // Loads and saves against ONE real Supabase visit, resolved fresh for
 // `patientId` on every mount — see useOpenVisit.ts and useVisit.ts's own
 // comments for exactly what each does.
-export function PatientChart({ patientId, patientLabel, patient, onBack, onSignOut, onNavigateCalendar, onNavigateEmail, onNavigateSettings, onNavigateInvoices, onOpenInvoice }: PatientChartProps) {
+export function PatientChart({ patientId, patientLabel, patient, initialLabOrderId, onBack, onSignOut, onNavigateCalendar, onNavigateEmail, onNavigateSettings, onNavigateInvoices, onOpenInvoice }: PatientChartProps) {
   const { visitId, loading: visitLoading, error: visitError, startNew: startNewVisit } = useOpenVisit(patientId);
   // Audit log (migration 056): opening a patient's record counts as viewing
   // it. Once per patient — the ref also absorbs StrictMode's double effect.
@@ -281,14 +286,28 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
   const [printingChart, setPrintingChart] = useState(false);
   // The predračun open next to the chart (migration 061; Gregor 2026-11-13):
   // it takes the right-hand side of the page while the chart stays editable.
-  const [openPlanId, setOpenPlanId] = useState<string | null>(null);
+  const [openPlanId, setOpenPlanIdState] = useState<string | null>(null);
+  // A lab order open beside the chart the same way (migration 090); only one
+  // of the two at a time.
+  const [openLabOrderId, setOpenLabOrderIdState] = useState<string | null>(initialLabOrderId ?? null);
+  const setOpenPlanId = (id: string | null) => {
+    setOpenLabOrderIdState(null);
+    setOpenPlanIdState(id);
+  };
+  const setOpenLabOrderId = (id: string | null) => {
+    setOpenPlanIdState(null);
+    setOpenLabOrderIdState(id);
+  };
+  const sidePanelOpen = !!openPlanId || !!openLabOrderId;
+  // Bumped when a lab device is fitted, so the Materiali list reloads.
+  const [labDevicesKey, setLabDevicesKey] = useState(0);
   // The predračun frame's height when it sits beside the chart: from where it
   // starts on the page down to the bottom of the window (12 px margin), so it
   // gets its own scrollbar. Null when it sits below the chart (narrow screen).
   const planFrameRef = useRef<HTMLDivElement>(null);
   const [planFrameHeight, setPlanFrameHeight] = useState<number | null>(null);
   useEffect(() => {
-    if (!openPlanId) return;
+    if (!sidePanelOpen) return;
     function measure() {
       const frame = planFrameRef.current;
       if (!frame) return;
@@ -300,7 +319,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [openPlanId]);
+  }, [sidePanelOpen]);
   const {
     surfacesByFdi,
     setSurfacesByFdi,
@@ -555,7 +574,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
   // PatientPageMockup.tsx, per Gregor's explicit choice to keep this
   // section fabricated (no real imaging/messaging backend).
   const [questionnaireOpen, setQuestionnaireOpen] = useState(false);
-  const [infoTab, setInfoTab] = useState<'rentgeni' | 'fotografije' | 'sporocila' | 'soglasja' | 'predracuni'>('rentgeni');
+  const [infoTab, setInfoTab] = useState<'rentgeni' | 'fotografije' | 'sporocila' | 'soglasja' | 'predracuni' | 'laboratorij'>(initialLabOrderId ? 'laboratorij' : 'rentgeni');
   const [messageFilter, setMessageFilter] = useState<'all' | MessageChannel>('all');
   const [openEmail, setOpenEmail] = useState<PatientMessage | null>(null);
   const patientImages = usePatientImages(patientId);
@@ -1356,6 +1375,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
               ['sporocila', 'Sporočila'],
               ['soglasja', 'Soglasja'],
               ['predracuni', 'Predračuni'],
+              ['laboratorij', 'Laboratorij'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -1395,6 +1415,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
           onOpenPlan={setOpenPlanId}
         />
       )}
+      {infoTab === 'laboratorij' && <PatientLabOrdersPanel patientId={patientId} onOpenOrder={setOpenLabOrderId} />}
       {infoTab === 'soglasja' && (
         <PatientConsentsPanel
           patientId={patientId}
@@ -1632,10 +1653,10 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
             type="button"
             // With a predračun open, back to the patient record itself
             // (the panel saves on closing).
-            onClick={openPlanId ? () => setOpenPlanId(null) : handleBackClick}
+            onClick={sidePanelOpen ? () => setOpenPlanId(null) : handleBackClick}
             className="flex-none text-sm text-[var(--ink-soft,#45524f)] hover:text-[var(--accent,#2e6e62)]"
           >
-            {openPlanId ? '← Nazaj na kartoteko' : '← Nazaj na seznam pacientov'}
+            {sidePanelOpen ? '← Nazaj na kartoteko' : '← Nazaj na seznam pacientov'}
           </button>
           <button
             type="button"
@@ -1722,12 +1743,12 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
 
         <div
           className={`grid grid-cols-1 items-start gap-3 px-3 sm:grid-cols-2 ${
-            openPlanId ? 'min-[1400px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'min-[1400px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]'
+            sidePanelOpen ? 'min-[1400px]:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]' : 'min-[1400px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]'
           }`}
         >
           {/* ---- Left column: Frame 2 (patient info, REAL) + Frame 8
               (Pretekli termini, REAL) ---- */}
-          <div className={`contents min-[1400px]:order-1 ${openPlanId ? 'min-[1400px]:hidden' : 'min-[1400px]:flex min-[1400px]:flex-col min-[1400px]:gap-3'}`}>
+          <div className={`contents min-[1400px]:order-1 ${sidePanelOpen ? 'min-[1400px]:hidden' : 'min-[1400px]:flex min-[1400px]:flex-col min-[1400px]:gap-3'}`}>
             <div className="order-0 flex flex-col gap-2 rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-4 sm:col-span-2 min-[1400px]:col-span-1 min-[1400px]:gap-4">
               <div className="flex items-start justify-between gap-3">
                 <h1 className="text-3xl font-bold text-[var(--ink,#1c2624)]">{patientLabel}</h1>
@@ -2149,7 +2170,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                 />
               </div>
 
-              <div className={`hidden flex-col gap-3 sm:flex-row sm:items-start sm:gap-3 min-[1400px]:hidden ${openPlanId ? '' : 'sm:flex'}`}>
+              <div className={`hidden flex-col gap-3 sm:flex-row sm:items-start sm:gap-3 min-[1400px]:hidden ${sidePanelOpen ? '' : 'sm:flex'}`}>
                 <div className="flex flex-col gap-3 sm:min-w-0 sm:flex-1">
                   <div className="rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-4">{appointmentCardContent}</div>
                   <div className="flex h-[271px] flex-col rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-4">{visitHistoryContent}</div>
@@ -2245,6 +2266,7 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
                   loadError={patientMaterials.error}
                 />
               )}
+              {activeTab === 'materiali' && mdrEnabled && <PatientLabDevices key={labDevicesKey} patientId={patientId} />}
 
               {activeTab === 'storitve' && (
                 <div className="max-h-[220px] overflow-y-auto">
@@ -2261,7 +2283,22 @@ export function PatientChart({ patientId, patientLabel, patient, onBack, onSignO
           {/* ---- Right column: Frame 5 (appointment, placeholder) + Frame 3 (Rentgeni tabs, placeholder) —
               or, while a predračun is open, the predračun (below the chart on
               narrower screens). ---- */}
-          {openPlanId ? (
+          {openLabOrderId ? (
+            <div
+              ref={planFrameRef}
+              className="order-3 col-span-full rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-4 min-[1400px]:col-span-1"
+              style={planFrameHeight ? { height: planFrameHeight, overflowY: 'auto' } : undefined}
+            >
+              <LabOrderPanel
+                key={openLabOrderId}
+                orderId={openLabOrderId}
+                selectedTeeth={selectedTeeth}
+                currentVisitId={visitId ?? null}
+                onFitted={() => setLabDevicesKey((k) => k + 1)}
+                onClose={() => setOpenLabOrderId(null)}
+              />
+            </div>
+          ) : openPlanId ? (
             <div
               ref={planFrameRef}
               className="order-3 col-span-full rounded-md border border-[var(--line,#ccd6d4)] bg-[var(--surface,#fff)] p-4 min-[1400px]:col-span-1"

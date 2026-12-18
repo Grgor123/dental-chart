@@ -7,6 +7,8 @@ import { createContext, useContext } from 'react';
 // goes through `confirmLeave` asks first.
 export interface AppNav {
   goWarehouse?: () => void;
+  /** The practice's lab orders overview (menu "Laboratorij", migration 090). */
+  goLab?: () => void;
   /** Opens an invoice; `sale` = a quick sale started with "+ Prodaja" (migration 070). */
   openInvoice?: (invoiceId: string, options?: { sale?: boolean }) => void;
   /** Registers (or clears, with null) "are there unsaved changes?". */

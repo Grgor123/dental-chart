@@ -7,6 +7,8 @@ export interface Practice {
   practiceName: string;
   /** 'owner' manages users (Nastavitve → Uporabniki, migration 036). */
   role: 'owner' | 'staff';
+  /** 'lab' = a dental lab's own account (migration 090) — gets the lab app. */
+  kind: 'clinic' | 'lab';
 }
 
 // Resolves the signed-in user's own practice — the multi-tenancy
@@ -44,7 +46,7 @@ export function usePractice(session: Session | null) {
     async function load() {
       const { data, error: fetchError } = await supabase
         .from('practice_members')
-        .select('practice_id, role, practices(name)')
+        .select('practice_id, role, practices(name, kind)')
         .eq('user_id', userId)
         .limit(1)
         .maybeSingle();
@@ -63,12 +65,15 @@ export function usePractice(session: Session | null) {
         setLoading(false);
         return;
       }
-      const practices = data.practices as unknown as { name: string } | { name: string }[] | null;
-      const practiceName = Array.isArray(practices) ? practices[0]?.name : practices?.name;
+      type Row = { name: string; kind: string };
+      const practices = data.practices as unknown as Row | Row[] | null;
+      const row = Array.isArray(practices) ? practices[0] : practices;
+      const practiceName = row?.name;
       setPractice({
         practiceId: data.practice_id as string,
         practiceName: practiceName ?? '',
         role: data.role === 'owner' ? 'owner' : 'staff',
+        kind: row?.kind === 'lab' ? 'lab' : 'clinic',
       });
       setLoading(false);
     }

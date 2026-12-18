@@ -7,6 +7,8 @@ interface PracticeContextValue {
   practiceName: string | null;
   /** The signed-in user's role in the practice; null while loading. */
   role: 'owner' | 'staff' | null;
+  /** 'lab' for a dental lab's account (migration 090); null while loading. */
+  kind: 'clinic' | 'lab' | null;
   loading: boolean;
   error: string | null;
 }
@@ -30,6 +32,7 @@ export function PracticeProvider({ session, children }: PracticeProviderProps) {
         practiceId: practice?.practiceId ?? null,
         practiceName: practice?.practiceName ?? null,
         role: practice?.role ?? null,
+        kind: practice?.kind ?? null,
         loading,
         error,
       }}

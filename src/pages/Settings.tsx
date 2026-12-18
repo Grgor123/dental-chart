@@ -13,6 +13,7 @@ import { IntegrationsSection } from '../components/settings/IntegrationsSection'
 import { OnlineBookingSection } from '../components/settings/OnlineBookingSection';
 import { MaterialsSection } from '../components/settings/MaterialsSection';
 import { ImagingDevicesSection } from '../components/settings/ImagingDevicesSection';
+import { LabsSection } from '../components/settings/LabsSection';
 import { usePracticeContext } from '../contexts/PracticeContext';
 
 interface SettingsProps {
@@ -40,6 +41,7 @@ const SECTIONS = [
   { key: 'spletno', label: 'Spletno naročanje' },
   { key: 'soglasja', label: 'Soglasja' },
   { key: 'materiali', label: 'Materiali (MDR)' },
+  { key: 'laboratoriji', label: 'Laboratoriji' },
   { key: 'uporabniki', label: 'Uporabniki' },
   // Owners only: the PCs that send X-rays in (migration 077).
   { key: 'slikovne-naprave', label: 'Slikovne naprave', ownerOnly: true },
@@ -89,6 +91,7 @@ export function Settings({ onBack, onSignOut, onNavigateCalendar, onNavigateEmai
               {section === 'spletno' && <OnlineBookingSection />}
               {section === 'soglasja' && <ConsentTemplatesSection />}
               {section === 'materiali' && <MaterialsSection />}
+              {section === 'laboratoriji' && <LabsSection />}
               {section === 'uporabniki' && <PracticeUsersSection />}
               {section === 'slikovne-naprave' && role === 'owner' && <ImagingDevicesSection />}
               {section === 'integracije' && role === 'owner' && <IntegrationsSection />}

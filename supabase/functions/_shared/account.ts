@@ -39,7 +39,9 @@ export async function findUserByEmail(service: SupabaseClient, email: string): P
   return null;
 }
 
-export type AccountEmailKind = 'invite' | 'reset';
+// lab_invite / lab_connected: a practice invites a dental lab or connects to
+// its existing account (migration 090). Never any patient data.
+export type AccountEmailKind = 'invite' | 'reset' | 'lab_invite' | 'lab_connected';
 
 /** Emails a login link, from the practice's sender identity. */
 export async function sendAccountEmail(
@@ -63,8 +65,25 @@ export async function sendAccountEmail(
     customDomainSenderLocalPart: practice.custom_domain_sender_local_part,
     customDomainVerified: practice.custom_domain_verified,
   });
+  const appUrl = `${ALLOWED_ORIGINS[0]}/`;
   const content =
-    kind === 'invite'
+    kind === 'lab_invite'
+      ? renderActionEmail({
+          practiceName: practice.name,
+          heading: `${practice.name} — laboratorijski nalogi`,
+          message: `Pozdravljeni,\n\n${inviterName ? `${inviterName} iz ordinacije **${practice.name}** vas vabi` : `Ordinacija **${practice.name}** vas vabi`}, da laboratorijske naloge prejemate v aplikaciji: nalog z zobmi, barvo in prilogami, sporočila, vpis materialov (LOT / CE) in izjavo za pripomoček po meri, podpisano s kvalificiranim potrdilom.\n\nKliknite spodnji gumb in si nastavite geslo. Nato se prijavljate s tem e-poštnim naslovom (${to}).`,
+          action: { label: 'Nastavite geslo', url: link },
+          footnote: 'Povezava velja 24 ur. Za laboratorij je osnovna uporaba brezplačna. Če vabila niste pričakovali, to sporočilo prezrite.',
+        })
+      : kind === 'lab_connected'
+      ? renderActionEmail({
+          practiceName: practice.name,
+          heading: `${practice.name} vam bo pošiljala naloge`,
+          message: `Pozdravljeni,\n\nordinacija **${practice.name}** je vaš laboratorij povezala s svojim računom. Njeni nalogi se bodo odslej prikazovali med vašimi nalogi v aplikaciji.`,
+          action: { label: 'Odpri aplikacijo', url: link || appUrl },
+          footnote: 'Če ordinacije ne poznate, nam to sporočite na ta naslov.',
+        })
+      : kind === 'invite'
       ? renderActionEmail({
           practiceName: practice.name,
           heading: `Vabilo v ${practice.name}`,
@@ -83,7 +102,14 @@ export async function sendAccountEmail(
     to,
     sender,
     replyTo: practice.contact_email,
-    subject: kind === 'invite' ? `Vabilo v ${practice.name}` : `Novo geslo — ${practice.name}`,
+    subject:
+      kind === 'invite'
+        ? `Vabilo v ${practice.name}`
+        : kind === 'lab_invite'
+          ? `Laboratorijski nalogi ordinacije ${practice.name}`
+          : kind === 'lab_connected'
+            ? `${practice.name} vam bo pošiljala laboratorijske naloge`
+            : `Novo geslo — ${practice.name}`,
     html: content.html,
   });
 }
