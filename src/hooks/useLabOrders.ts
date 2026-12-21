@@ -86,6 +86,8 @@ export interface LabStatement {
   createdAt: string;
 }
 
+export type SignRequestStatus = 'waiting' | 'opened' | 'prepared' | 'signed' | 'failed' | 'cancelled';
+
 export interface StatementUploadResult {
   ok: boolean;
   problems?: string[];
@@ -614,11 +616,25 @@ export function useLabOrder(orderId: string) {
   }
 
   // ---- the statement (MDR Annex XIII) — lab-statement Edge Function ----
-  async function prepareStatement(): Promise<{ url?: string; error?: string }> {
+  async function prepareStatement(): Promise<{ url?: string; statementId?: string; error?: string }> {
     const { data, error: fnError } = await supabase.functions.invoke('lab-statement', { body: { action: 'prepare', orderId } });
     if (fnError) return { error: await functionError(fnError) };
     await load();
-    return { url: (data as { url: string | null }).url ?? undefined };
+    const r = data as { url: string | null; statementId: string };
+    return { url: r.url ?? undefined, statementId: r.statementId };
+  }
+
+  /** Signing in the app (094): a one-time podpis-izjav:// link for the Windows program. */
+  async function startSigning(statementId: string): Promise<{ requestId?: string; url?: string; expiresAt?: string; error?: string }> {
+    const { data, error: fnError } = await supabase.functions.invoke('lab-statement', { body: { action: 'sign_request', statementId } });
+    if (fnError) return { error: await functionError(fnError) };
+    return data as { requestId: string; url: string; expiresAt: string };
+  }
+
+  /** Where a signing attempt is (lab_sign_requests, RLS: the lab only). */
+  async function signRequestStatus(requestId: string): Promise<{ status: SignRequestStatus; message: string | null } | null> {
+    const { data } = await supabase.from('lab_sign_requests').select('status, message').eq('id', requestId).maybeSingle();
+    return data ? { status: data.status as SignRequestStatus, message: (data.message as string | null) ?? null } : null;
   }
 
   async function uploadStatement(statementId: string, file: File): Promise<StatementUploadResult> {
@@ -673,6 +689,8 @@ export function useLabOrder(orderId: string) {
     addMaterial,
     removeMaterial,
     prepareStatement,
+    startSigning,
+    signRequestStatus,
     uploadStatement,
     statementUrl,
     sendStatementToPatient,

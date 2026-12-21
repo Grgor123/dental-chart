@@ -12,14 +12,18 @@
 //   and the PDF carries THIS statement's id. Then it's stored, the statement
 //   locked (verified_at) and the order completed (complete_lab_order).
 //   Not checked yet: revocation (OCSP / CRL).
+// - sign_request { statementId }: signing IN THE APP (migration 094) — a
+//   lab_sign_requests row with a one-time token and the podpis-izjav:// link
+//   the browser opens; the Windows program "Podpis izjav" then talks to the
+//   lab-sign function with that token.
 //
 // Access: the order is read through the caller's RLS, and the caller must be
 // on the lab's side of it (lab_order_side = 'lab'). Writes use the service role.
 //
 // Deploy: supabase functions deploy lab-statement
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { buildStatementPdf, statementIdOf } from '../_shared/lab/statementPdf.ts';
-import { checkPdfSignature } from '../_shared/lab/pdfSignature.ts';
+import { buildStatementPdf } from '../_shared/lab/statementPdf.ts';
+import { finishStatement } from '../_shared/lab/finishStatement.ts';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -183,53 +187,59 @@ Deno.serve(async (req) => {
       return json({ error: 'To ni datoteka PDF.' }, 400);
     }
 
-    const problems: string[] = [];
-    const embeddedId = await statementIdOf(file);
-    if (embeddedId !== statementId) {
-      problems.push(
-        embeddedId
-          ? 'To je druga izjava (drug nalog ali starejša različica). Naložite izjavo, ki ste jo prenesli za ta nalog.'
-          : 'V datoteki ni oznake te izjave — naložite PDF, ki ste ga prenesli iz aplikacije in podpisali.'
-      );
-    }
-    let check;
-    try {
-      check = await checkPdfSignature(file);
-    } catch (e) {
-      return json({ ok: false, problems: [...problems, e instanceof Error ? e.message : String(e)] });
-    }
-    problems.push(...check.problems);
-    if (!check.qualified) problems.push('Potrdilo ni kvalificirano — podpišite s kvalificiranim potrdilom (npr. SIGEN-CA).');
-    if (problems.length > 0 || !check.ok) {
-      return json({ ok: false, problems, signerName: check.signerName, issuerName: check.issuerName });
-    }
+    const r = await finishStatement(service, order, statementId, file, { uploadedByName: await uploaderName(), signedInApp: false });
+    if (r.error) return json({ error: r.error }, 500);
+    return json(r);
+  }
 
-    const signedPath = `${order.id}/statements/${statementId}-podpisana.pdf`;
-    const { error: upError } = await service.storage.from(BUCKET).upload(signedPath, file, { contentType: 'application/pdf', upsert: true });
-    if (upError) return json({ error: upError.message }, 500);
-    const { error: updError } = await service
-      .from('lab_statements')
-      .update({
-        signed_path: signedPath,
-        signer_name: check.signerName,
-        signer_subject: check.signerSubject,
-        issuer_name: check.issuerName,
-        cert_serial: check.serialHex,
-        signed_at: check.signedAt,
-        qualified: check.qualified,
-        verified_at: new Date().toISOString(),
-        uploaded_by_name: await uploaderName(),
+  // ---- sign_request -------------------------------------------------------------
+  // Signing in the app (migration 094): a one-time token for the Windows program
+  // "Podpis izjav", opened by the browser through a podpis-izjav:// link.
+  if (action === 'sign_request') {
+    const statementId = typeof body?.statementId === 'string' ? body.statementId : '';
+    const { data: statement } = await service.from('lab_statements').select('*').eq('id', statementId).maybeSingle();
+    if (!statement) return json({ error: 'Izjave ni mogoče najti.' }, 404);
+    const order = await labOrder(statement.order_id as string);
+    if (!order) return json({ error: 'Naloga ni mogoče najti.' }, 404);
+    if (statement.verified_at) return json({ error: 'Ta izjava je že podpisana.' }, 409);
+    if (order.status !== 'accepted' && order.status !== 'tryin') return json({ error: 'Nalog ni več v delu.' }, 409);
+
+    // Earlier attempts for this statement stop.
+    await service
+      .from('lab_sign_requests')
+      .update({ status: 'cancelled', message: 'Začeto znova.', updated_at: new Date().toISOString() })
+      .eq('statement_id', statementId)
+      .in('status', ['waiting', 'opened', 'prepared']);
+
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const token = btoa(String.fromCharCode(...raw)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))), (b) =>
+      b.toString(16).padStart(2, '0')
+    ).join('');
+    let createdBy: string | null = null;
+    try {
+      createdBy = JSON.parse(atob(authHeader.replace(/^Bearer\s+/i, '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub ?? null;
+    } catch {
+      createdBy = null;
+    }
+    const { data: request, error: insError } = await service
+      .from('lab_sign_requests')
+      .insert({
+        statement_id: statementId,
+        order_id: order.id,
+        lab_practice_id: order.lab_practice_id,
+        token_hash: hash,
+        created_by: createdBy,
+        created_by_name: await uploaderName(),
       })
-      .eq('id', statementId);
-    if (updError) return json({ error: updError.message }, 500);
-    const { error: completeError } = await service.rpc('complete_lab_order', { p_order_id: order.id, p_statement_id: statementId });
-    if (completeError) return json({ error: completeError.message }, 500);
+      .select('id, expires_at')
+      .single();
+    if (insError) return json({ error: insError.message }, 500);
+    const ref = new URL(SUPABASE_URL).hostname.split('.')[0];
     return json({
-      ok: true,
-      signerName: check.signerName,
-      issuerName: check.issuerName,
-      serial: check.serialHex,
-      signedAt: check.signedAt,
+      requestId: request.id,
+      expiresAt: request.expires_at,
+      url: `podpis-izjav://podpis/?r=${request.id}&t=${token}&p=${ref}`,
     });
   }
 

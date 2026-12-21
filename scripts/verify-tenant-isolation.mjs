@@ -1225,6 +1225,24 @@ async function main() {
     check("account 2 reads no lab statements (it has no orders at a lab)", (s2?.length ?? 0) === 0, `returned ${s2?.length ?? 0} rows`);
   }
 
+  // 4al. Signing in the app (094) — signing attempts are written only by the
+  // Edge Functions and read only by the lab; lab-sign needs the one-time token.
+  {
+    const { data: r1 } = await client1.from('lab_sign_requests').select('id').limit(5);
+    check('account 1 reads no signing attempts (it is not a lab)', (r1?.length ?? 0) === 0, `returned ${r1?.length ?? 0} rows`);
+    const { error: insError } = await client2.from('lab_sign_requests').insert({
+      statement_id: '00000000-0000-0000-0000-000000000000',
+      order_id: '00000000-0000-0000-0000-000000000000',
+      lab_practice_id: account1PracticeId ?? '00000000-0000-0000-0000-000000000000',
+      token_hash: 'x',
+    });
+    check('a browser cannot write a signing attempt', !!insError, insError ? insError.message : 'insert unexpectedly succeeded');
+    const { error: signError } = await client2.functions.invoke('lab-sign', {
+      body: { action: 'info', requestId: crypto.randomUUID(), token: 'a'.repeat(43) },
+    });
+    check('lab-sign refuses a request without its token', !!signError, signError ? 'refused' : 'answered without a valid token');
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,

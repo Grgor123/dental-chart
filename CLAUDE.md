@@ -186,7 +186,8 @@ src/
       LabOrderPanel.tsx        # one order beside the chart (practice)
       LabOrderLabView.tsx      # one order in the lab's app
       LabOrderTimeline.tsx     # statuses + in-app chat (both sides)
-      StatementSection.tsx     # MDR statement: prepare / upload / signed
+      StatementSection.tsx     # MDR statement: sign in the app / Acrobat
+                                # upload / signed
       PatientLabDevices.tsx    # Materiali tab: fitted custom-made devices
       UnreadBadge.tsx          # "💬 2 novi sporočili"
     materials/
@@ -428,7 +429,9 @@ src/
 
 `tools/imaging-helper/` is the Windows tray program "Prevzem slik" (C# 5,
 built with Windows' own compiler into `docs/imaging-helper/PrevzemSlik.exe`)
-— see "X-ray software helper".
+— see "X-ray software helper". `tools/lab-signer/` is "Podpis izjav" (same
+build, `docs/lab-signer/PodpisIzjav.exe`) — the lab signs its MDR statement
+in the app, see "Lab orders (Laboratorij)".
 
 Outside `src/`: `supabase/functions/_shared/invoice/` (`calc.ts` invoice
 arithmetic, `render.ts` A4/receipt HTML, `payment.ts` IBAN/sklic/UPN QR
@@ -649,9 +652,9 @@ and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
 delivery note code, see "Skladišče — delivery note code"; 084–088 the code-review
 fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
-"Online booking"; 090–093 lab orders, see "Lab orders (Laboratorij)"). `supabase/schema.sql`
+"Online booking"; 090–094 lab orders, see "Lab orders (Laboratorij)"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(093 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(094 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5862,6 +5865,31 @@ upgrade later (full MDR + materials for labs).
   (run with `LAB_EMAIL` / `LAB_PASSWORD`: a lab account sees no patients,
   visits, appointments, invoices, images, labs list, patient links, drafts;
   can't create orders or labs) — passed 2026-12-18 (192/192).
+- **Signing in the app — "Podpis izjav"** (migration 094, Gregor 2026-12-21:
+  no download / Acrobat / upload; Jaka's certificate is in the Windows store).
+  **Built, not yet tested by Gregor / Jaka.** "Podpiši s potrdilom (SIGEN-CA)"
+  in the statement box (prepares the statement if needed) → `lab-statement`
+  `sign_request` makes a `lab_sign_requests` row with a one-time token (only
+  its SHA-256 stored, 15 minutes) → the browser opens
+  `podpis-izjav://podpis/?r=…&t=…&p=<ref>` → the Windows program
+  `tools/lab-signer/PodpisIzjav.cs` (C# 5, ~17 KB; first run registers the
+  link in HKCU, no admin) shows what is signed, the lab picks the certificate
+  (Windows' window) → `lab-sign` (`--no-verify-jwt`, token only) checks it
+  (valid, qualified, chains to SI-TRUST Root — else "izberete drugo
+  potrdilo?"), draws "Digitalno podpisal(a) …" in the field, adds the
+  placeholder and answers the SHA-256 of the CMS signed attributes → the
+  program signs that hash (RSA PKCS#1 v1.5; Windows asks for the PIN) →
+  `lab-sign` builds the CMS (`_shared/lab/pdfSign.ts`: signing time, message
+  digest, signingCertificateV2 — `ETSI.CAdES.detached`) and runs the SAME
+  checks as an upload (`_shared/lab/finishStatement.ts`), then completes the
+  order (`lab_statements.signed_in_app`). The box shows each step (polls the
+  row every 1.5 s) and, if the program doesn't open, the download link
+  (`docs/lab-signer/PodpisIzjav.exe` — **works once on main**). The Acrobat
+  way stays under "Podpis v programu Adobe Acrobat Reader". Checked locally:
+  a test certificate's signature verifies in pkijs and `openssl cms
+  -verify`; the program's SHA-256 signing works with CNG and old-CSP keys.
+  The program only accepts links for projects in `AllowedProjects` — **add
+  the production ref and rebuild**. Isolation section 4al.
 - **Phone and scanning** (step 8, 2026-12-18 — tested by Gregor on the phone):
   practice phone → Skeniraj → **"Laboratorijski nalog"**
   (`mobile/scan/LabOrderMode.tsx`): scan the box label (or open its QR link
@@ -5884,11 +5912,11 @@ upgrade later (full MDR + materials for labs).
   qualified signature would need a provider; not chosen).
 - **Still to do** (plan): attachments on the order (photos, X-rays
   as JPEG without the DICOM header; large scans need another channel); the
-  lab's price list and invoices; proXSign one-click signing; the lab's own
+  lab's price list and invoices; the lab's own
   stock.
 
 **Deploy**: `lab-invite`, `lab-order-notify`, `lab-statement`, `send-lab-statement`
-(default JWT verification ON).
+(default JWT verification ON); `lab-sign --no-verify-jwt` (after migration 094).
 
 ### Code review 2026-12-08
 
@@ -7184,7 +7212,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-18 (lab orders phase 1, steps 0–8 — step 8 tested on the phone; statement to the patient by email, device on the chart printout — migration 093: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
+*Last updated: 2026-12-21 (lab statement signed in the app — Windows program "Podpis izjav", podpis-izjav:// link, lab-sign function, migration 094).*
+
+*Previous entry: 2026-12-18 (lab orders phase 1, steps 0–8 — step 8 tested on the phone; statement to the patient by email, device on the chart printout — migration 093: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
 
 *Previous entry: 2026-12-17 (testing groups A–I all passed; online booking email code + 2-booking limit — migration 089; history shows only a visit's changes).*
 

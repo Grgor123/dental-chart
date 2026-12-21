@@ -90,7 +90,9 @@ export async function checkPdfSignature(file: Uint8Array, extraCaPems: string[] 
   if (!coversWholeFile) problems.push('Za podpisom je bil dokument še spremenjen (dodatek na koncu datoteke).');
 
   // /Contents <hex> sits exactly in the gap.
-  const hexContents = text.slice(b + 1, c - 1).replace(/[^0-9a-fA-F]/g, '').replace(/(00)+$/, '');
+  const hexContents = text.slice(b + 1, c - 1).replace(/[^0-9a-fA-F]/g, '');
+  // The placeholder is padded with zeros; asn1js reads the one CMS element and
+  // ignores what follows (stripping "00" pairs could cut a real last byte).
   const cms = new Uint8Array(hexContents.length / 2);
   for (let i = 0; i < cms.length; i++) cms[i] = parseInt(hexContents.substr(i * 2, 2), 16);
 
@@ -132,27 +134,10 @@ export async function checkPdfSignature(file: Uint8Array, extraCaPems: string[] 
     signedAt = v.toDate().toISOString();
   } else if (mTime) signedAt = pdfDate(mTime[1]);
 
-  // Chain to SI-TRUST Root (intermediates from the signature + extra CAs).
-  const root = pkijs.Certificate.fromBER(pemToBuffer(SI_TRUST_ROOT));
-  const extra = extraCaPems.map((p) => pkijs.Certificate.fromBER(pemToBuffer(p)));
-  let chainValid = false;
-  let chain: string[] = [];
-  try {
-    const engine = new pkijs.CertificateChainValidationEngine({
-      trustedCerts: [root],
-      certs: [signer, ...certs.filter((x) => x !== signer), ...extra],
-      checkDate: signedAt ? new Date(signedAt) : new Date(),
-    });
-    const r = await engine.verify({}, cryptoEngine());
-    chainValid = r.result === true;
-    chain = (r.certificatePath ?? []).map((x) => nameAttr(x.subject, OID_CN) ?? nameString(x.subject));
-    if (!chainValid) problems.push(`Veriga potrdil do SI-TRUST Root ni potrjena: ${r.resultMessage}`);
-  } catch (e) {
-    const msg = (e as { resultMessage?: string; message?: string });
-    problems.push(`Veriga potrdil do SI-TRUST Root ni potrjena: ${msg.resultMessage ?? msg.message ?? String(e)}`);
-  }
+  const { chainValid, chain, problem } = await checkChain(signer, certs, signedAt ? new Date(signedAt) : new Date(), extraCaPems);
+  if (problem) problems.push(problem);
 
-  const qualified = (signer.extensions ?? []).some((x) => x.extnID === OID_QC_STATEMENTS);
+  const qualified = isQualified(signer);
 
   return {
     ok: sigValid && chainValid && coversWholeFile,
@@ -167,5 +152,45 @@ export async function checkPdfSignature(file: Uint8Array, extraCaPems: string[] 
     chainValid,
     chain,
     pdfSignerName: mName ? mName[1] : null,
+  };
+}
+
+export function isQualified(cert: pkijs.Certificate): boolean {
+  return (cert.extensions ?? []).some((x) => x.extnID === OID_QC_STATEMENTS);
+}
+
+/** Validates signer → intermediates → SI-TRUST Root at `when`. */
+export async function checkChain(
+  signer: pkijs.Certificate,
+  certs: pkijs.Certificate[],
+  when: Date,
+  extraCaPems: string[] = []
+): Promise<{ chainValid: boolean; chain: string[]; problem: string | null }> {
+  const root = pkijs.Certificate.fromBER(pemToBuffer(SI_TRUST_ROOT));
+  const extra = extraCaPems.map((p) => pkijs.Certificate.fromBER(pemToBuffer(p)));
+  try {
+    const engine = new pkijs.CertificateChainValidationEngine({
+      trustedCerts: [root],
+      certs: [signer, ...certs.filter((x) => x !== signer), ...extra],
+      checkDate: when,
+    });
+    const r = await engine.verify({}, cryptoEngine());
+    const chain = (r.certificatePath ?? []).map((x) => nameAttr(x.subject, OID_CN) ?? nameString(x.subject));
+    return r.result === true
+      ? { chainValid: true, chain, problem: null }
+      : { chainValid: false, chain, problem: `Veriga potrdil do SI-TRUST Root ni potrjena: ${r.resultMessage}` };
+  } catch (e) {
+    const msg = e as { resultMessage?: string; message?: string };
+    return { chainValid: false, chain: [], problem: `Veriga potrdil do SI-TRUST Root ni potrjena: ${msg.resultMessage ?? msg.message ?? String(e)}` };
+  }
+}
+
+/** Who a certificate names: CN of subject / issuer, serial (hex). */
+export function certInfo(cert: pkijs.Certificate): { name: string | null; issuer: string | null; serialHex: string; subject: string } {
+  return {
+    name: nameAttr(cert.subject, OID_CN),
+    issuer: nameAttr(cert.issuer, OID_CN),
+    serialHex: hex(cert.serialNumber.valueBlock.valueHexView),
+    subject: nameString(cert.subject),
   };
 }
