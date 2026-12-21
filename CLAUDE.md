@@ -5867,7 +5867,9 @@ upgrade later (full MDR + materials for labs).
   can't create orders or labs) — passed 2026-12-18 (192/192).
 - **Signing in the app — "Podpis izjav"** (migration 094, Gregor 2026-12-21:
   no download / Acrobat / upload; Jaka's certificate is in the Windows store).
-  **Built, not yet tested by Gregor / Jaka.** "Podpiši s potrdilom (SIGEN-CA)"
+  **Built and tested by Gregor with his own SIGEN-CA G2 certificate
+  (2026-12-21, LN-2026-0003 — also verified with `openssl cms -verify`); not
+  yet used by Jaka.** "Podpiši s potrdilom (SIGEN-CA)"
   in the statement box (prepares the statement if needed) → `lab-statement`
   `sign_request` makes a `lab_sign_requests` row with a one-time token (only
   its SHA-256 stored, 15 minutes) → the browser opens
