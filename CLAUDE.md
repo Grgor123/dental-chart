@@ -5889,7 +5889,8 @@ upgrade later (full MDR + materials for labs).
   a test certificate's signature verifies in pkijs and `openssl cms
   -verify`; the program's SHA-256 signing works with CNG and old-CSP keys.
   The program only accepts links for projects in `AllowedProjects` — **add
-  the production ref and rebuild**. Isolation section 4al.
+  the production ref and rebuild**. Isolation section 4al — passed 2026-12-21
+  (195/195, with the lab account).
 - **Phone and scanning** (step 8, 2026-12-18 — tested by Gregor on the phone):
   practice phone → Skeniraj → **"Laboratorijski nalog"**
   (`mobile/scan/LabOrderMode.tsx`): scan the box label (or open its QR link
