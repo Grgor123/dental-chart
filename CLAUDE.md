@@ -662,9 +662,9 @@ removes a printed beli recept that was built and dropped on 2026-12-22 —
 Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
 asking; 096 Google Calendar sync, see "Google Calendar sync"; 097 reports and
-commissions, see "Poročila"). `supabase/schema.sql`
+commissions, see "Poročila"; 098 patient import, see "Patient import"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(097 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(098 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -6038,6 +6038,44 @@ no further choices asked — the defaults below were taken and can be changed).
   Minimax / Čebelica / eSLOG) — ask the accountant; commission on paid
   instead of issued; per-service commission rates.
 
+### Patient import (Uvozi paciente)
+
+**Status: built and tested by Gregor (2026-12-22)** — migration 098 run; a
+messy sample file previewed and imported as expected. Roadmap item 13 (Gregor: a general CSV import for
+patients).
+
+- **Patient list → "Uvozi paciente"** (owners; `PatientImportDialog.tsx`):
+  CSV or Excel (.xlsx, `readSpreadsheet`), "Prenesi predlogo (CSV)" (`ime;
+  priimek; datum_rojstva; spol; telefon; e_posta; naslov; postna_stevilka;
+  kraj; st_zdravstvene_kartice; st_interne_evidence` + an example row).
+  Preview of every row — **nov** / **že obstaja** (skipped) / **napaka**
+  (skipped) — with what is left out and why; "Uvozi N pacientov".
+- **Reading** (`lib/patientImport.ts`, pure, tested on a messy sample):
+  column names Slovene / English with or without č/š/ž (`ime`, `priimek`,
+  `ime in priimek` (last word = surname), `priimek in ime` (first word =
+  surname), `datum rojstva`, `spol`, `telefon` / `gsm`, `e-pošta`, `naslov`,
+  `pošta`, `kraj`, `zzzs` / `kzz`, `kartoteka` / `interna številka` …); dates
+  "12.3.1980", "12. 3. 1980", "12/03/1980", "1980-03-12", "12.3.80", Excel
+  date numbers; spol M / Ž / moški / ženski / 1 / 2; phones → E.164 (Slovenia
+  by default, "00" → "+"); e-mail checked; health card only with 9 digits. An
+  unreadable value is left out with a warning, the patient still imported;
+  no name → error. **Duplicates**: same name + birth date (or name + phone
+  without a birth date) as a patient already in the practice, or earlier in
+  the file → skipped. Existing patients are never changed.
+- **Saving** (`import_patients(p_rows, p_request_sms_consent)`, security
+  definer, owners, max 5000, all or nothing, `patients.source = 'import'`).
+  **No SMS consent requests by default**: the function sets a
+  transaction-local flag (`app.patient_import_quiet`) that
+  `request_sms_consent_on_phone_change` honours — consent stays 'unknown'.
+  A tick "Pošlji prošnjo za SMS soglasje vsem uvoženim s telefonom (N SMS)"
+  sends them (off by default; text explains reminders need consent).
+- **Tenant isolation**: section 4ap (an import lands in the caller's practice
+  only, isn't visible to another; it sends no SMS consent request) — run
+  2026-12-22 (201/201 reported).
+- **Not done**: future appointments / past visits / invoices from another
+  program (depends on what that program exports); updating existing patients
+  from the file.
+
 ### Code review 2026-12-08
 
 **Status: fixed, migration 084 run, isolation 162/162 (section 4ai added).**
@@ -7332,7 +7370,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-22 (Poročila — accounting export, commissions with the invoice's Izvajalec, KPI dashboard, migration 097).*
+*Last updated: 2026-12-22 (patient import from CSV / Excel, migration 098).*
+
+*Previous entry: 2026-12-22 (Poročila — accounting export, commissions with the invoice's Izvajalec, KPI dashboard, migration 097).*
 
 *Previous entry: 2026-12-22 (Google Calendar sync — one shared calendar per team member, initials + time, migration 096; a printed beli recept was built and removed, migration 095).*
 

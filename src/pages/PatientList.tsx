@@ -2,6 +2,7 @@ import { useUnsignedVisits } from '../hooks/useUnsignedVisits';
 import { useMaterialExpiryAlerts } from '../hooks/useMaterials';
 import { useImageInbox } from '../hooks/useImageInbox';
 import { ImageInboxDialog } from '../components/imaging/ImageInboxDialog';
+import { PatientImportDialog } from '../components/patients/PatientImportDialog';
 import { useMemo, useState, type FormEvent } from 'react';
 import PhoneInput from 'react-phone-number-input';
 import 'react-phone-number-input/style.css';
@@ -66,8 +67,9 @@ const SEX_LABELS: Record<Patient['sex'], string> = { M: 'M', F: 'Ž' };
 // their id up to App.tsx, which resolves/creates their open visit
 // (useOpenVisit.ts) before mounting PatientChart.
 export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, onNavigateEmail, onNavigateSettings, onNavigateInvoices, onNavigateStoritve, onNavigateMaterials }: PatientListProps) {
-  const { patients, loading, error, createPatient } = usePatients();
-  const { practiceName } = usePracticeContext();
+  const { patients, loading, error, createPatient, importPatients } = usePatients();
+  const [importOpen, setImportOpen] = useState(false);
+  const { practiceName, role } = usePracticeContext();
   const [query, setQuery] = useState('');
   const [showNewForm, setShowNewForm] = useState(false);
   // Closed visits waiting for the dentist's signature (migration 056).
@@ -117,7 +119,18 @@ export function PatientList({ onSelectPatient, onSignOut, onNavigateCalendar, on
           >
             {showNewForm ? 'Prekliči' : '+ Nov pacient'}
           </button>
+          {role === 'owner' && (
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="rounded border border-[var(--accent,#2e6e62)] bg-white px-3 py-2 text-sm font-medium text-[var(--accent,#2e6e62)] hover:bg-[#f0f7f5]"
+              title="Pacienti iz drugega programa ali Excela (CSV / .xlsx)"
+            >
+              Uvozi paciente
+            </button>
+          )}
         </div>
+        {importOpen && <PatientImportDialog patients={patients} onImport={importPatients} onClose={() => setImportOpen(false)} />}
 
         {expiryAlerts && (expiryAlerts.expired > 0 || expiryAlerts.soon > 0) && (
           <button

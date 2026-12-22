@@ -121,6 +121,21 @@ export async function loadPatientListItem(patientId: string): Promise<PatientLis
   return data ? rowToPatientListItem(data as Record<string, unknown>) : null;
 }
 
+/** One patient for import_patients() (migration 098), already checked. */
+export interface ImportPatientRow {
+  first_name: string;
+  last_name: string;
+  dob: string | null; // YYYY-MM-DD
+  sex: 'M' | 'F' | null;
+  phone: string | null; // E.164
+  email: string | null;
+  address: string | null;
+  postal_code: string | null;
+  city: string | null;
+  health_card_number: string | null;
+  internal_record_number: string | null;
+}
+
 export function usePatients() {
   const { practiceId } = usePracticeContext();
   const [patients, setPatients] = useState<PatientListItem[]>([]);
@@ -344,11 +359,27 @@ export function usePatients() {
     return { email: (data as { email: string }).email };
   }, []);
 
+  /** Patient import (migration 098, owners): all rows in one transaction; no
+   *  SMS consent request unless asked for. */
+  const importPatients = useCallback(
+    async (rows: ImportPatientRow[], requestSmsConsent: boolean): Promise<{ imported?: number; error?: string }> => {
+      const { data, error: rpcError } = await supabase.rpc('import_patients', {
+        p_rows: rows,
+        p_request_sms_consent: requestSmsConsent,
+      });
+      if (rpcError) return { error: rpcError.message };
+      await reload();
+      return { imported: data as number };
+    },
+    [reload]
+  );
+
   return {
     patients,
     loading,
     error,
     createPatient,
+    importPatients,
     updatePatient,
     setSmsConsentStatus,
     setEmailOptOut,

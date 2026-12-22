@@ -1291,6 +1291,22 @@ async function main() {
     }
   }
 
+  // 4ap. Patient import (098) — import_patients() always writes into the
+  // caller's own practice, and an import sends no SMS consent request.
+  {
+    const marker = `Uvoz${Date.now()}`;
+    const { data: imported, error: importError } = await client2.rpc('import_patients', {
+      p_rows: [{ first_name: 'Test', last_name: marker, dob: '1980-01-01', phone: '+38640000001' }],
+      p_request_sms_consent: false,
+    });
+    check('account 2 can import a patient into its own practice', !importError && imported === 1, importError ? importError.message : `returned ${imported}`);
+    const { data: seen1 } = await client1.from('patients').select('id').eq('last_name', marker);
+    check("account 1 doesn't see account 2's imported patient", (seen1?.length ?? 0) === 0, `returned ${seen1?.length ?? 0} rows`);
+    const { data: mine } = await client2.from('patients').select('id, sms_consent_status, source').eq('last_name', marker).maybeSingle();
+    check('an import sends no SMS consent request', mine?.sms_consent_status === 'unknown' && mine?.source === 'import', `status ${mine?.sms_consent_status}, source ${mine?.source}`);
+    if (mine) await client2.from('patients').delete().eq('id', mine.id);
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,
