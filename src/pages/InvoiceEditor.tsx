@@ -15,6 +15,7 @@ import {
   type InvoiceLineDraft,
 } from '../hooks/useInvoices';
 import { useSaleArticles } from '../hooks/useWarehouse';
+import { isBookable, useTherapists } from '../hooks/useTherapists';
 import { printHtml } from '../lib/printInvoice';
 import { loadPagedScript } from '../lib/pagedScript';
 import { InvoicePreview, type RenderPreview } from '../components/invoices/InvoicePreview';
@@ -137,7 +138,10 @@ function sameDraft(a: { fields: DraftFields; lines: InvoiceLineDraft[] }, b: { f
 export function InvoiceEditor(props: InvoiceEditorProps) {
   const { invoiceId, onBack, backLabel, onOpenInvoice } = props;
   const { practiceName } = usePracticeContext();
-  const { invoice, loading, error, reload, saveDraft, deleteDraft, issueBill, setPaid, cancel, sendByEmail, sendAftercare } = useInvoice(invoiceId);
+  const { invoice, loading, error, reload, saveDraft, deleteDraft, issueBill, setPaid, setTherapist, cancel, sendByEmail, sendAftercare } = useInvoice(invoiceId);
+  const { therapists } = useTherapists();
+  const [therapistError, setTherapistError] = useState<string | null>(null);
+  const [therapistId, setTherapistId] = useState<string | null>(null);
   // FURS davčno potrjevanje: on once the premise is registered (Nastavitve →
   // Podatki za račune); cash/card invoices then go to FURS right after issuing.
   const furs = useFurs();
@@ -322,6 +326,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
       materials: invoice.materials,
     });
     setLines(invoice.lines);
+    setTherapistId(invoice.therapistId);
   }, [invoice]);
 
   const isDraft = invoice?.status === 'draft';
@@ -937,6 +942,38 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
   const settingsOk = invoiceSettingsComplete(settings);
   const kindLabel = invoice.kind === 'credit_note' ? 'Dobropis' : 'Račun';
   const emailTpl = emailOpen ? emailTemplate() : null;
+  // "Izvajalec" (migration 097): who the work counts for in reports and
+  // commissions — internal, not printed; saved at once, also once issued.
+  const therapistChoices = therapists.filter((t) => (isBookable(t) && !t.archived) || t.id === therapistId);
+  const therapistSelect = (
+    <div className="flex flex-col gap-1">
+      {isDraft && <span className="text-xs font-semibold text-[var(--ink-soft,#45524f)]">Izvajalec</span>}
+      <select
+        value={therapistId ?? ''}
+        onChange={async (e) => {
+          const previous = therapistId;
+          const next = e.target.value || null;
+          setTherapistError(null);
+          setTherapistId(next);
+          const r = await setTherapist(next);
+          if (r.error) {
+            setTherapistId(previous);
+            setTherapistError(r.error);
+          }
+        }}
+        title="Za poročila in provizije — na računu se ne izpiše."
+        className="w-fit rounded border border-[var(--line,#ccd6d4)] px-2 py-1 text-sm"
+      >
+        <option value="">— ni določen —</option>
+        {therapistChoices.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name}
+          </option>
+        ))}
+      </select>
+      {therapistError && <span className="text-xs text-[var(--danger,#b3261e)]">{therapistError}</span>}
+    </div>
+  );
 
   return (
     <>
@@ -1044,6 +1081,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                     ))}
                   </div>
                 </div>
+                {therapistSelect}
               </div>
             ) : null}
 
@@ -1138,6 +1176,8 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
                 <dd>{formatDate(invoice.serviceDate)}</dd>
                 <dt className="text-[var(--ink-soft,#45524f)]">Način plačila</dt>
                 <dd>{PAYMENT_METHOD_LABELS[invoice.paymentMethod]}</dd>
+                <dt className="text-[var(--ink-soft,#45524f)]">Izvajalec</dt>
+                <dd>{therapistSelect}</dd>
                 {(invoice.furs || needsFurs(invoice.paymentMethod)) && (
                   <>
                     <dt className="text-[var(--ink-soft,#45524f)]">Davčno potrjevanje</dt>

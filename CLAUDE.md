@@ -424,6 +424,9 @@ src/
                                 # and Skeniraj later) — see "Phone version
                                 # for staff"
     LabOrders.tsx               # Menu "Laboratorij": every lab order
+    Reports.tsx                 # Menu "Poročila" (owners): Kazalniki,
+                                # Provizije, Izvoz za računovodstvo — tabs in
+                                # components/reports/ — see "Poročila"
     lab/LabApp.tsx              # The app a dental LAB's account gets
                                 # (Nalogi · Materiali · Nastavitve) — both:
                                 # see "Lab orders (Laboratorij)"
@@ -658,9 +661,10 @@ fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
 removes a printed beli recept that was built and dropped on 2026-12-22 —
 Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
-asking; 096 Google Calendar sync, see "Google Calendar sync"). `supabase/schema.sql`
+asking; 096 Google Calendar sync, see "Google Calendar sync"; 097 reports and
+commissions, see "Poročila"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(096 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(097 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5980,6 +5984,60 @@ the patient's initials and the time**; **app → Google only**.
 
 **Deploy**: `google-calendar-sync` (after migration 096 and the secret).
 
+### Poročila — accounting export, commissions, KPIs
+
+**Status: built and tested by Gregor (2026-12-22)** — migration 097 run.
+Roadmap items 11 and 12 (Gregor: "start with 11 and 12";
+no further choices asked — the defaults below were taken and can be changed).
+
+- **Menu "Poročila"** (`pages/Reports.tsx`, `AppNavContext.goReports`): owners
+  only (others see "Poročila vidijo samo lastniki"). One period for all tabs
+  (Ta mesec / Prejšnji mesec / Letos / Lani / Po meri — `components/reports/
+  period.tsx`, `to` exclusive) and issuer pills (several issuers). Data from
+  `hooks/useReports.ts` (`fetchAllRows`, by **issue date**; only issued
+  invoices and credit notes; credit notes are negative, so they subtract).
+- **Izvoz za računovodstvo** (`AccountingExportTab.tsx`): counts, total, base /
+  VAT per rate; **"Prenesi račune (CSV)"** — one row per invoice: issuer,
+  number, kind, issue / service / due date, buyer + tax number, payment
+  method, base + VAT for every rate present, total, paid on, cancelled,
+  credit note's original number, izvajalec, ZOI, EOR; **"Prenesi postavke
+  (CSV)"** — one row per line (code, name, tooth, qty, EM, price, discount,
+  VAT %, base, VAT, gross, service / article, izvajalec). `toCsv()`
+  (semicolons, decimal commas, BOM), dates dd.mm.yyyy. Not a specific
+  accounting program's import format — CSV for the accountant.
+- **Provizije** (`CommissionsTab.tsx`): per bookable team member + "Ni
+  določen": invoices (credit notes −1), **services' net value** (the base;
+  articles for sale shown apart, not in the base), **Provizija %** typed in
+  the table (`therapist_commissions`, owners only — select too), commission,
+  totals, CSV. Who an invoice counts for = **`invoices.therapist_id`
+  ("Izvajalec")** — on the invoice page (draft and issued; saved at once
+  without reloading the draft; internal, not printed); filled on insert from
+  the appointment's therapist, else a credit note's original, else the
+  patient's chosen therapist (`prepare_invoice_therapist`, trigger
+  `zz_prepare_invoice_therapist`); existing invoices backfilled the same way
+  (triggers off for that update). `guard_invoice` now leaves `therapist_id`
+  out of "issued = frozen".
+- **Kazalniki → "Promet"** first (`TurnoverSection.tsx`, Gregor: "promet by
+  month and YTD"): its own year (‹ 2026 ›); tiles promet YTD with / without
+  VAT vs the same days last year, invoices + average; a table of the 12 months
+  — invoices, promet without / with VAT, same month last year, difference %,
+  running total from 1. 1., a small bar pair (this year / last year) — and a
+  "Letos do danes" total row (an earlier year: the whole year). Replaced a
+  rolling 12-month bar chart.
+- **Kazalniki** below, for the chosen period (`KpiTab.tsx`): tiles — revenue with / without VAT, invoices +
+  average, unpaid bank-transfer invoices of the period, appointments held,
+  cancelled %, no-show %, new patients (+ via online booking), each vs the
+  previous equal period (whole months stay months); online-booked count;
+  revenue by izvajalec (bars); top 10 services / articles by net
+  value; **busiest times** heat map (weekday × start hour 7–20, cancelled not
+  counted, weekend rows only when used). One colour (teal) — single series.
+- **Tenant isolation**: section 4ao (another practice's commission rates not
+  writable / readable; own invoice can't be credited to another practice's
+  team member) — passed 2026-12-22 (201/201).
+- **Not done**: a specific accounting program's import format (e.g.
+  Minimax / Čebelica / eSLOG) — ask the accountant; commission on paid
+  instead of issued; per-service commission rates.
+
 ### Code review 2026-12-08
 
 **Status: fixed, migration 084 run, isolation 162/162 (section 4ai added).**
@@ -7274,7 +7332,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-22 (Google Calendar sync — one shared calendar per team member, initials + time, migration 096; a printed beli recept was built and removed, migration 095).*
+*Last updated: 2026-12-22 (Poročila — accounting export, commissions with the invoice's Izvajalec, KPI dashboard, migration 097).*
+
+*Previous entry: 2026-12-22 (Google Calendar sync — one shared calendar per team member, initials + time, migration 096; a printed beli recept was built and removed, migration 095).*
 
 *Previous entry: 2026-12-21 (lab statement signed in the app — Windows program "Podpis izjav", podpis-izjav:// link, lab-sign function, migration 094).*
 

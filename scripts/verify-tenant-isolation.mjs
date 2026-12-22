@@ -1272,6 +1272,25 @@ async function main() {
     check('a signed-in user cannot run the sync jobs (database only)', !!syncError, syncError ? 'refused' : 'request unexpectedly succeeded');
   }
 
+  // 4ao. Reports (097) — commission rates stay inside the practice (owners
+  // only); an invoice can't be credited to another practice's team member.
+  {
+    const { data: t1 } = await client1.from('therapists').select('id').limit(1).maybeSingle();
+    if (t1 && account1PracticeId) {
+      const { error: rateError } = await client2
+        .from('therapist_commissions')
+        .insert({ therapist_id: t1.id, practice_id: account1PracticeId, percent: 50 });
+      check("account 2 cannot set a commission for account 1's team member", !!rateError, rateError ? rateError.message : 'insert unexpectedly succeeded');
+      const { data: rateSeen } = await client2.from('therapist_commissions').select('therapist_id').eq('therapist_id', t1.id);
+      check("account 2 reads none of account 1's commission rates", (rateSeen?.length ?? 0) === 0, `returned ${rateSeen?.length ?? 0} rows`);
+      const { data: inv2 } = await client2.from('invoices').select('id').limit(1).maybeSingle();
+      if (inv2) {
+        const { error: invError } = await client2.from('invoices').update({ therapist_id: t1.id }).eq('id', inv2.id);
+        check("account 2 cannot credit its invoice to account 1's team member", !!invError, invError ? invError.message : 'update unexpectedly succeeded');
+      }
+    }
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,

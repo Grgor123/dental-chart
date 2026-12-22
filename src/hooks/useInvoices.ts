@@ -99,6 +99,8 @@ export interface InvoiceDetail extends InvoiceSummary {
   patientEmailOptOut: boolean;
   /** Ticked aftercare topics (migration 034); null = follow the categories. */
   aftercareTopicIds: string[] | null;
+  /** "Izvajalec" (migration 097) — the team member the work counts for; internal, not printed. */
+  therapistId: string | null;
   /** Materials listed on the invoice (migration 063); null on a draft = pick automatically. */
   materials: InvoiceMaterial[] | null;
   /** Every time this invoice was emailed (migration 026), newest first. */
@@ -487,6 +489,7 @@ export function useInvoice(invoiceId: string) {
       patientEmail: patient?.email ?? null,
       patientEmailOptOut: !!patient?.email_opt_out,
       aftercareTopicIds: (row.aftercare_topic_ids as string[] | null) ?? null,
+      therapistId: (row.therapist_id as string | null) ?? null,
       materials: Array.isArray(row.materials) ? (row.materials as InvoiceMaterial[]) : null,
       furs: row.furs_status
         ? {
@@ -629,6 +632,17 @@ export function useInvoice(invoiceId: string) {
     [invoiceId, reload]
   );
 
+  /** "Izvajalec" (migration 097): saved at once, also on an issued invoice (internal, not printed). */
+  const setTherapist = useCallback(
+    async (therapistId: string | null): Promise<{ error?: string }> => {
+      // No reload: on a draft it would reset the editor's unsaved fields.
+      const { error: updateError } = await supabase.from('invoices').update({ therapist_id: therapistId }).eq('id', invoiceId);
+      if (updateError) return { error: friendlyError(updateError.message) };
+      return {};
+    },
+    [invoiceId]
+  );
+
   /** Storno — returns the new credit note's id. */
   const cancel = useCallback(async (): Promise<{ creditNoteId?: string; error?: string }> => {
     const { data, error: rpcError } = await supabase.rpc('cancel_invoice', { p_invoice_id: invoiceId });
@@ -687,5 +701,5 @@ export function useInvoice(invoiceId: string) {
     [invoiceId, reload]
   );
 
-  return { invoice, loading, error, reload, saveDraft, deleteDraft, issue, issueBill, setPaid, cancel, sendByEmail, sendAftercare };
+  return { invoice, loading, error, reload, saveDraft, deleteDraft, issue, issueBill, setPaid, setTherapist, cancel, sendByEmail, sendAftercare };
 }

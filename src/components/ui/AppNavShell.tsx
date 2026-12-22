@@ -28,6 +28,7 @@ const SUBMENU_ITEMS = [
   { key: 'racuni', label: 'Računi' },
   { key: 'skladisce', label: 'Skladišče' },
   { key: 'laboratorij', label: 'Laboratorij' },
+  { key: 'porocila', label: 'Poročila' },
   { key: 'sporocila', label: 'Sporočila' },
   { key: 'eposta', label: 'E-pošta' },
   { key: 'nastavitve', label: 'Nastavitve' },
@@ -156,7 +157,9 @@ export function AppNavShell({
                           ? goWarehouse
                           : key === 'laboratorij'
                             ? nav.goLab
-                            : undefined
+                            : key === 'porocila'
+                              ? nav.goReports
+                              : undefined
             }
             className={`rounded-full px-3 py-1.5 text-sm font-medium ${
               key === activeSubmenu
