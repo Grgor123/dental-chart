@@ -1243,6 +1243,35 @@ async function main() {
     check('lab-sign refuses a request without its token', !!signError, signError ? 'refused' : 'answered without a valid token');
   }
 
+  // 4an. Google Calendar sync (096) — the event records stay inside the
+  // practice and only the function writes them; another practice's team
+  // member can't be connected; the sync actions are for the database only.
+  {
+    const { data: ev1 } = await client1.from('appointment_google_events').select('appointment_id').limit(1).maybeSingle();
+    if (ev1) {
+      const { data: evSeen } = await client2.from('appointment_google_events').select('appointment_id').eq('appointment_id', ev1.appointment_id);
+      check("account 2 reads none of account 1's Google events", (evSeen?.length ?? 0) === 0, `returned ${evSeen?.length ?? 0} rows`);
+    }
+    const { error: evInsertError } = await client2.from('appointment_google_events').insert({
+      appointment_id: crypto.randomUUID(),
+      practice_id: account1PracticeId ?? '00000000-0000-0000-0000-000000000000',
+      calendar_id: 'x@group.calendar.google.com',
+      event_id: 'x',
+    });
+    check('a browser cannot write a Google event record', !!evInsertError, evInsertError ? evInsertError.message : 'insert unexpectedly succeeded');
+    const { data: t1 } = await client1.from('therapists').select('id').limit(1).maybeSingle();
+    if (t1) {
+      const { error: connectError } = await client2.functions.invoke('google-calendar-sync', {
+        body: { action: 'connect', therapistId: t1.id, calendarId: 'spoof@group.calendar.google.com' },
+      });
+      check("account 2 cannot connect a calendar for account 1's team member", !!connectError, connectError ? 'refused' : 'request unexpectedly succeeded');
+    }
+    const { error: syncError } = await client2.functions.invoke('google-calendar-sync', {
+      body: { action: 'retry' },
+    });
+    check('a signed-in user cannot run the sync jobs (database only)', !!syncError, syncError ? 'refused' : 'request unexpectedly succeeded');
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,

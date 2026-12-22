@@ -203,6 +203,8 @@ src/
                                 # — both: see "Informed consents"
       TeamSection.tsx          # Nastavitve → Ekipa: team members + rooms —
                                 # see "Team and rooms" below
+      GoogleCalendarDialog.tsx # Ekipa → "Google koledar": connect one
+                                # person's calendar — see "Google Calendar sync"
       WorkingHoursDialog.tsx   # Ekipa → Delovni čas (weekly, special days,
                                 # absences) — same section
       PracticeHoursSection.tsx # Nastavitve → Delovni čas: clinic hours,
@@ -656,9 +658,9 @@ fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
 removes a printed beli recept that was built and dropped on 2026-12-22 —
 Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
-asking). `supabase/schema.sql`
+asking; 096 Google Calendar sync, see "Google Calendar sync"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(094 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(096 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5925,6 +5927,59 @@ upgrade later (full MDR + materials for labs).
 **Deploy**: `lab-invite`, `lab-order-notify`, `lab-statement`, `send-lab-statement`
 (default JWT verification ON); `lab-sign --no-verify-jwt` (after migration 094).
 
+### Google Calendar sync (Ekipa → Google koledar)
+
+**Status: built, deployed and tested by Gregor (2026-12-22)** — migration 096
+run, `google-calendar-sync` deployed, service account
+`koledar-sync@glassy-azimuth-518513-a3.iam.gserviceaccount.com` (Google Cloud
+project "Google calendar API", `glassy-azimuth-518513-a3`, Gregor's account;
+its JSON key is the secret — the older of two keys was deleted at Google, and
+the stored one was checked by a test sign-in and the secret's digest). A
+connected test calendar received, moved and removed events. Roadmap item 5. Gregor's choices: **one Google calendar
+per team member, shared by the practice with the app's service account**
+(no per-user Google sign-in, so no Google app review); entries show **only
+the patient's initials and the time**; **app → Google only**.
+
+- **Setup once (Gregor, Google Cloud):** a project, the Google Calendar API
+  on, a service account with a JSON key → secret
+  `GOOGLE_SERVICE_ACCOUNT_JSON` (as is or base64; Gregor sets it himself).
+  One service account for every practice — its email is what practices share
+  their calendars with.
+- **Per person (the practice, ~2 min):** in Google Calendar make "Termini –
+  <name>", share it with the service account ("Spreminjanje dogodkov" / Make
+  changes to events) and with the person ("Ogled vseh podrobnosti"), copy its
+  ID → Nastavitve → Ekipa → **Google koledar → Poveži** (`GoogleCalendarDialog`,
+  owners) → **"Preizkusi in poveži"**: the function writes and deletes a test
+  event (clear Slovene messages for 404 "not shared / wrong ID" and 403
+  "view-only sharing"), saves `therapists.google_calendar_id` through the
+  owner's RLS, and puts in the person's appointments from yesterday on.
+  "Ponovno prepiši termine", "Odklopi" (removes their future events). The
+  Ekipa column shows "✓ Povezan" and "⚠ N ni prepisanih". Bookable members
+  only (not assistants); "Nedodeljen" appointments go nowhere.
+- **Sync** (`supabase/functions/google-calendar-sync`, JWT on): trigger
+  `google_calendar_sync_appointment` (after insert / update of time,
+  therapist, status, patient / delete — only in practices with a connected
+  calendar or for appointments that already have an event) → pg_net →
+  `sync {appointmentId}`: event id `dc<uuid hex>` (deterministic, so retries
+  never duplicate; insert, 409 → update, also brings back an event deleted in
+  Google); summary = initials ("A. N."), start / end in Europe/Ljubljana,
+  nothing else (no service, phone, notes; a private extended property holds
+  the appointment id). Cancelled / unassigned / moved to someone without a
+  calendar / deleted → the event is deleted. Past appointments older than a
+  day are never added. Google sign-in: service-account JWT (RS256, WebCrypto),
+  scope `calendar.events`, token cached.
+- **`appointment_google_events`** (no FK to appointments on purpose — it must
+  outlive a deleted appointment): calendar, event id, status ok / error, last
+  error, attempts. Select for the practice, no write policies. Cron
+  `google-calendar-retry` every 15 min retries errors (max 10 attempts).
+- **Not done**: Google → app (busy times); renaming a patient doesn't
+  update existing events' initials until the appointment changes; assistants'
+  calendars (they get appointments with roadmap item 5's room/assistant
+  booking).
+- **Tenant isolation**: section 4an — passed 2026-12-22 (199/199, with the lab account).
+
+**Deploy**: `google-calendar-sync` (after migration 096 and the secret).
+
 ### Code review 2026-12-08
 
 **Status: fixed, migration 084 run, isolation 162/162 (section 4ai added).**
@@ -7219,7 +7274,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-21 (lab statement signed in the app — Windows program "Podpis izjav", podpis-izjav:// link, lab-sign function, migration 094).*
+*Last updated: 2026-12-22 (Google Calendar sync — one shared calendar per team member, initials + time, migration 096; a printed beli recept was built and removed, migration 095).*
+
+*Previous entry: 2026-12-21 (lab statement signed in the app — Windows program "Podpis izjav", podpis-izjav:// link, lab-sign function, migration 094).*
 
 *Previous entry: 2026-12-18 (lab orders phase 1, steps 0–8 — step 8 tested on the phone; statement to the patient by email, device on the chart printout — migration 093: labs as tenants, order on the patient record, lab app, chat in the app, try-in approval, SIGEN-CA-signed MDR statement, fitted devices in Materiali and Sledljivost — migrations 090–092).*
 

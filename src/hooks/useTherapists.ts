@@ -38,6 +38,8 @@ export interface Therapist {
   name: string;
   color: string;
   title: string | null;
+  /** Google calendar their appointments go to (migration 096) — set only through google-calendar-sync. */
+  googleCalendarId: string | null;
   kind: TherapistKind;
   userId: string | null;
   roomId: string | null;
@@ -45,9 +47,9 @@ export interface Therapist {
   archived: boolean;
 }
 
-export type TherapistFields = Partial<Omit<Therapist, 'id' | 'archived'>>;
+export type TherapistFields = Partial<Omit<Therapist, 'id' | 'archived' | 'googleCalendarId'>>;
 
-const THERAPIST_COLUMNS = 'id, name, color, title, kind, user_id, room_id, sort_order, archived_at';
+const THERAPIST_COLUMNS = 'id, name, color, title, google_calendar_id, kind, user_id, room_id, sort_order, archived_at';
 
 function rowToTherapist(row: Record<string, unknown>): Therapist {
   return {
@@ -55,6 +57,7 @@ function rowToTherapist(row: Record<string, unknown>): Therapist {
     name: row.name as string,
     color: row.color as string,
     title: (row.title as string | null) ?? null,
+    googleCalendarId: (row.google_calendar_id as string | null) ?? null,
     kind: ((row.kind as TherapistKind | null) ?? 'dentist'),
     userId: (row.user_id as string | null) ?? null,
     roomId: (row.room_id as string | null) ?? null,
@@ -148,5 +151,5 @@ export function useTherapists() {
     [reload]
   );
 
-  return { therapists, loading, error, createTherapist, updateTherapist, setArchived };
+  return { therapists, loading, error, reload, createTherapist, updateTherapist, setArchived };
 }

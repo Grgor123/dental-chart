@@ -3,6 +3,7 @@ import { usePracticeContext } from '../../contexts/PracticeContext';
 import {
   THERAPIST_COLORS,
   THERAPIST_KIND_LABELS,
+  isBookable,
   useTherapists,
   type Therapist,
   type TherapistFields,
@@ -12,6 +13,8 @@ import { useRooms, type Room } from '../../hooks/useRooms';
 import { usePracticeUsers } from '../../hooks/usePracticeUsers';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { WorkingHoursDialog } from './WorkingHoursDialog';
+import { GoogleCalendarDialog } from './GoogleCalendarDialog';
+import { useGoogleCalendar } from '../../hooks/useGoogleCalendar';
 import { useWorkingHours } from '../../hooks/useWorkingHours';
 import { ABSENCE_LABELS, describeConflict, scheduleConflicts, toDateIso } from '../../lib/workingHours';
 import { swatchStyle } from '../../lib/therapistColors';
@@ -104,7 +107,9 @@ function ColorPicker({ value, onChange, disabled }: { value: string; onChange: (
 export function TeamSection() {
   const { role } = usePracticeContext();
   const isOwner = role === 'owner';
-  const { therapists, loading, error, createTherapist, updateTherapist, setArchived } = useTherapists();
+  const { therapists, loading, error, reload: reloadTherapists, createTherapist, updateTherapist, setArchived } = useTherapists();
+  const googleCalendar = useGoogleCalendar();
+  const [calendarFor, setCalendarFor] = useState<Therapist | null>(null);
   const { rooms, error: roomsError, createRoom, renameRoom, setRoomArchived } = useRooms();
   const { users } = usePracticeUsers();
   const workingHours = useWorkingHours();
@@ -174,6 +179,7 @@ export function TeamSection() {
                 {(rooms.length > 0 || isOwner) && <th className={`${TH_CLASS} w-40`}>Ordinacija</th>}
                 <th className={`${TH_CLASS} w-52`}>Uporabniški račun</th>
                 <th className={`${TH_CLASS} w-40`}>Delovni čas</th>
+                <th className={`${TH_CLASS} w-36`}>Google koledar</th>
                 {isOwner && <th className="w-24 px-3 py-2" />}
               </tr>
             </thead>
@@ -275,6 +281,33 @@ export function TeamSection() {
                       );
                     })()}
                   </td>
+                  <td className="px-3 py-2">
+                    {isBookable(t) ? (
+                      <div className="flex flex-col items-start">
+                        {t.googleCalendarId ? (
+                          <span className="text-xs font-semibold text-[var(--accent,#2e6e62)]">✓ Povezan</span>
+                        ) : (
+                          !isOwner && <span className="text-xs text-[var(--muted,#6f7c79)]">—</span>
+                        )}
+                        {isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => setCalendarFor(t)}
+                            className="text-xs font-medium text-[var(--accent,#2e6e62)] hover:underline"
+                          >
+                            {t.googleCalendarId ? 'Uredi' : 'Poveži'}
+                          </button>
+                        )}
+                        {(googleCalendar.errorCounts.get(t.id) ?? 0) > 0 && (
+                          <span className="text-[11px] font-semibold text-[var(--danger,#b3261e)]">
+                            ⚠ {googleCalendar.errorCounts.get(t.id)} ni prepisanih
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-[var(--muted,#6f7c79)]">—</span>
+                    )}
+                  </td>
                   {isOwner && (
                     <td className="px-3 py-2 text-right">
                       <button
@@ -290,7 +323,7 @@ export function TeamSection() {
               ))}
               {active.length === 0 && (
                 <tr className="border-t border-[var(--line,#ccd6d4)]">
-                  <td colSpan={8} className="px-3 py-3 text-sm text-[var(--muted,#6f7c79)]">
+                  <td colSpan={9} className="px-3 py-3 text-sm text-[var(--muted,#6f7c79)]">
                     V ekipi še ni nikogar.
                   </td>
                 </tr>
@@ -423,6 +456,26 @@ export function TeamSection() {
           Ali res želite arhivirati <strong>{confirmArchive.name}</strong>? Iz koledarja izgine stolpec, obstoječi termini in pacienti
           ostanejo. Osebo lahko kadarkoli obnovite.
         </ConfirmDialog>
+      )}
+      {calendarFor && (
+        <GoogleCalendarDialog
+          therapist={therapists.find((t) => t.id === calendarFor.id) ?? calendarFor}
+          serviceAccountEmail={googleCalendar.serviceAccountEmail}
+          configured={googleCalendar.configured}
+          failed={googleCalendar.errorCounts.get(calendarFor.id) ?? 0}
+          onConnect={async (calendarId) => {
+            const r = await googleCalendar.connect(calendarFor.id, calendarId);
+            await reloadTherapists();
+            return r;
+          }}
+          onDisconnect={async () => {
+            const r = await googleCalendar.disconnect(calendarFor.id);
+            await reloadTherapists();
+            return r;
+          }}
+          onResync={() => googleCalendar.resync(calendarFor.id)}
+          onClose={() => setCalendarFor(null)}
+        />
       )}
       {hoursFor && (
         <WorkingHoursDialog
