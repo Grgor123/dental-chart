@@ -652,7 +652,11 @@ and email replies, see "Hand-written messages and replies"; 080 extra codes
 (EAN) for articles kept in packages, see "Skladišče phase 3"; 081–083 the supplier's
 delivery note code, see "Skladišče — delivery note code"; 084–088 the code-review
 fixes, see "Code review 2026-12-08"; 089 the online booking email code, see
-"Online booking"; 090–094 lab orders, see "Lab orders (Laboratorij)"). `supabase/schema.sql`
+"Online booking"; 090–094 lab orders, see "Lab orders (Laboratorij)"; 095
+removes a printed beli recept that was built and dropped on 2026-12-22 —
+Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
+needs a custom paper size in the printer driver); don't rebuild it without
+asking). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
 (094 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
