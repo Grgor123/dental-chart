@@ -5190,7 +5190,7 @@ the layout code is wrong.
 globally, use `npx`), the six functions above, after running migration 019.
 
 **Inbox, not Promotions** (Gregor 2026-12-23 — the confirmation email landed
-in Gmail's Promotions tab; migration 101; built, not yet deployed / tested):
+in Gmail's Promotions tab; migration 101; deployed and tested):
 - every email now has a plain-text part next to the HTML
   (`multipart/alternative` in `send.ts`; `text` passed in, else
   `htmlToText()`) — HTML-only mail reads as bulk;
@@ -5207,8 +5207,11 @@ in Gmail's Promotions tab; migration 101; built, not yet deployed / tested):
   switched off). Ticking it later on an existing appointment still sends the
   reminder email. The calendar circle and the daily report count such a
   confirmation as the email with the link.
-- Not in code: the domain had **no DMARC record** — Gregor adds
-  `_dmarc.zobozdravstvogoslar.si` TXT `v=DMARC1; p=none;` in GreenGeeks.
+- Tested by Gregor 2026-12-23: the emails arrived in the Gmail inbox.
+- **DMARC**: the sending domain has none. Gregor's decision (2026-12-23):
+  wait for the app's own product domain (see "Development and production
+  projects") and add `v=DMARC1; p=none;` there, not on
+  zobozdravstvogoslar.si. Feature list row "DMARC record".
   Nothing guarantees the Primary tab; a patient can drag the email to Primary
   and answer "yes" for future mail.
 
