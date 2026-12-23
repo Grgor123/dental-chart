@@ -663,9 +663,9 @@ Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
 asking; 096 Google Calendar sync, see "Google Calendar sync"; 097 reports and
 commissions, see "Poročila"; 098 patient import, see "Patient import"; 099 future appointments import, same
-section; 100 the SMS menu (templates, on / off), see "SMS appointment reminders and consent"). `supabase/schema.sql`
+section; 100 the SMS menu (templates, on / off), see "SMS appointment reminders and consent"; 101 one email on booking, see "Email templates (E-pošta)" → "Inbox, not Promotions"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(100 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(101 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -5189,6 +5189,29 @@ the layout code is wrong.
 **Deploy**: `npx supabase functions deploy <name>` (the CLI isn't installed
 globally, use `npx`), the six functions above, after running migration 019.
 
+**Inbox, not Promotions** (Gregor 2026-12-23 — the confirmation email landed
+in Gmail's Promotions tab; migration 101; built, not yet deployed / tested):
+- every email now has a plain-text part next to the HTML
+  (`multipart/alternative` in `send.ts`; `text` passed in, else
+  `htmlToText()`) — HTML-only mail reads as bulk;
+- the four appointment emails (confirmation, reminder, cancellation, change)
+  are `personal` in `templateDefs.ts`: a plain letter (`wrapPersonalLayout` —
+  no coloured header bar or card, heading as a bold first line, a text link
+  instead of the big button, "Lep pozdrav, <practice>" at the end) and
+  `noUnsubscribeFooter` (service messages; post-visit, recall, questionnaire
+  keep the card and the footer);
+- a NEW appointment booked with "Pošlji e-pošto in SMS za potrditev termina"
+  sends ONE email: the confirmation carries the "Pridem / Ne pridem" link
+  (`extraAction` in `renderTemplate`); `send_confirm_request_email` no longer
+  sends the reminder email on insert (unless the confirmation email is
+  switched off). Ticking it later on an existing appointment still sends the
+  reminder email. The calendar circle and the daily report count such a
+  confirmation as the email with the link.
+- Not in code: the domain had **no DMARC record** — Gregor adds
+  `_dmarc.zobozdravstvogoslar.si` TXT `v=DMARC1; p=none;` in GreenGeeks.
+  Nothing guarantees the Primary tab; a patient can drag the email to Primary
+  and answer "yes" for future mail.
+
 **Planned next, agreed but not built** (each shippable on its own, re-confirm
 before starting):
 1. **Built 2026-10-13 — see "Aftercare instructions (Navodila po posegu)".
@@ -7420,7 +7443,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-23 (menu SMS — automatic SMS texts, on / off, queue, migration 100).*
+*Last updated: 2026-12-23 (emails: plain-text part, plain appointment emails, one email on booking — migration 101).*
+
+*Previous entry: 2026-12-23 (menu SMS — automatic SMS texts, on / off, queue, migration 100).*
 
 *Previous entry: 2026-12-23 (future appointments import tested, migration 099).*
 

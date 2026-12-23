@@ -33,6 +33,32 @@ function actionButtonHtml(action: { label: string; url: string } | null): string
   return `<p style="margin:8px 0 16px;"><a href="${escapeHtml(action.url)}" style="display:inline-block;background:${ACCENT_COLOR};color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:6px;">${escapeHtml(action.label)}</a></p>`;
 }
 
+function actionLinkHtml(action: { label: string; url: string } | null): string {
+  if (!action) return '';
+  return `<p style="margin:0 0 16px;line-height:1.5;"><a href="${escapeHtml(action.url)}" style="color:${ACCENT_COLOR};font-weight:600;">${escapeHtml(action.label)}</a></p>`;
+}
+
+/** A plain, letter-like email: no coloured header bar, no card, the heading as
+ *  a bold first line, signed with the practice's name. */
+function wrapPersonalLayout(params: { practiceName: string; heading: string; bodyHtml: string; unsubscribeUrl: string | null }): string {
+  return `<!doctype html>
+<html lang="sl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:16px;background:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:15px;color:${TEXT_COLOR};">
+  <div style="max-width:560px;">
+    ${params.heading ? `<p style="margin:0 0 16px;line-height:1.5;font-weight:600;">${escapeHtml(params.heading)}</p>` : ''}
+    ${params.bodyHtml}
+    <p style="margin:24px 0 0;line-height:1.5;">Lep pozdrav,<br>${escapeHtml(params.practiceName)}</p>
+    ${
+      params.unsubscribeUrl
+        ? `<p style="margin:24px 0 0;color:${MUTED_COLOR};font-size:12px;">Če ne želite več prejemati e-poštnih obvestil, <a href="${params.unsubscribeUrl}" style="color:${MUTED_COLOR};">se odjavite tukaj</a>.</p>`
+        : ''
+    }
+  </div>
+</body>
+</html>`;
+}
+
 export function wrapEmailLayout(params: { practiceName: string; heading: string; bodyHtml: string; unsubscribeUrl: string | null }): string {
   return `<!doctype html>
 <html lang="sl">
@@ -217,6 +243,11 @@ export interface RenderContext {
   unsubscribeUrl: string;
   /** Per-recipient URL for the template's fixed action button (actionLabel). */
   actionUrl?: string;
+  /** An action for a template without a fixed one: the confirmation email
+      when the booking asked for confirmation (Gregor 2026-12-23) — one
+      email instead of the confirmation plus the reminder. The intro is a
+      paragraph before the link; the link goes after the body. */
+  extraAction?: { label: string; url: string; intro: string };
   /** Titled sections after the body — the aftercare topics. Same plain-text
       format as the body ({placeholders}, blank line = paragraph, **bold**). */
   sections?: { title: string; body: string }[];
@@ -241,19 +272,22 @@ export function renderTemplate(
   // The action button goes after the second paragraph (greeting + the ask),
   // so it's visible without scrolling; anything further follows it — or,
   // with actionAtEnd, after the whole body.
-  const action = def.actionLabel && context.actionUrl ? { label: def.actionLabel, url: context.actionUrl } : null;
+  const extra = !def.actionLabel && context.extraAction ? context.extraAction : null;
+  const action = def.actionLabel && context.actionUrl ? { label: def.actionLabel, url: context.actionUrl } : extra;
   const paragraphHtml = paragraphs.map(paragraphToHtml);
-  const buttonAfter = def.actionAtEnd ? paragraphHtml.length : 2;
+  if (extra) paragraphHtml.push(paragraphToHtml(extra.intro));
+  const buttonAfter = def.actionAtEnd || extra ? paragraphHtml.length : 2;
+  const actionHtml = def.personal ? actionLinkHtml(action) : actionButtonHtml(action);
   const sections = context.sections ?? [];
   const bodyHtml = [
     action
-      ? [...paragraphHtml.slice(0, buttonAfter), actionButtonHtml(action), ...paragraphHtml.slice(buttonAfter)].join('\n')
+      ? [...paragraphHtml.slice(0, buttonAfter), actionHtml, ...paragraphHtml.slice(buttonAfter)].join('\n')
       : paragraphHtml.join('\n'),
     ...sections.map((section) => sectionHtml(section, vars)),
   ].join('\n');
 
   const unsubscribeUrl = def.noUnsubscribeFooter ? null : context.unsubscribeUrl;
-  const html = wrapEmailLayout({
+  const html = (def.personal ? wrapPersonalLayout : wrapEmailLayout)({
     practiceName: context.practiceName,
     heading,
     bodyHtml,
@@ -264,7 +298,9 @@ export function renderTemplate(
   const sectionText = sections
     .map((section) => `\n\n${singleLine(section.title).toUpperCase()}\n\n${paragraphsOf(section.body, vars).map((p) => p.replace(/\*\*/g, '')).join('\n\n')}`)
     .join('');
-  const text = `${heading}\n\n${paragraphs.map((p) => p.replace(/\*\*/g, '')).join('\n\n')}${sectionText}${actionText}${unsubscribeText}`;
+  const introText = extra ? `\n\n${extra.intro}` : '';
+  const signatureText = def.personal ? `\n\nLep pozdrav,\n${context.practiceName}` : '';
+  const text = `${heading}\n\n${paragraphs.map((p) => p.replace(/\*\*/g, '')).join('\n\n')}${sectionText}${introText}${actionText}${signatureText}${unsubscribeText}`;
 
   return { subject, html, text };
 }

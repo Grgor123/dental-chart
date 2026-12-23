@@ -134,8 +134,13 @@ export interface TemplateDef {
   /** Sent only by hand (no automatic trigger), so there's no on/off switch. */
   manualOnly?: boolean;
   /** No unsubscribe footer — a business document (an invoice), not a
-      notification the recipient subscribed to; it may go to a company. */
+      notification the recipient subscribed to; it may go to a company. Also
+      the appointment emails (service messages, Gregor 2026-12-23). */
   noUnsubscribeFooter?: boolean;
+  /** Plain, letter-like layout (no coloured header, a text link instead of a
+      button, signed with the practice's name) — so Gmail files it as a
+      personal message, not a promotion (Gregor 2026-12-23). */
+  personal?: boolean;
 }
 
 const APPOINTMENT_PLACEHOLDERS = PLACEHOLDER_KEYS;
@@ -155,6 +160,8 @@ export const TEMPLATE_DEFS: Record<TemplateKey, TemplateDef> = {
     timing: null,
     sendHourDefault: null,
     actionLabel: null,
+    noUnsubscribeFooter: true,
+    personal: true,
   },
   appointment_reminder: {
     key: 'appointment_reminder',
@@ -172,6 +179,8 @@ export const TEMPLATE_DEFS: Record<TemplateKey, TemplateDef> = {
     sendHourDefault: 9,
     // Same "Pridem / Ne pridem" page as the SMS reminder (Gregor, 2026-11-11).
     actionLabel: 'Potrdite ali odpovejte termin',
+    noUnsubscribeFooter: true,
+    personal: true,
     actionAtEnd: true,
   },
   appointment_cancelled: {
@@ -188,6 +197,8 @@ export const TEMPLATE_DEFS: Record<TemplateKey, TemplateDef> = {
     timing: null,
     sendHourDefault: null,
     actionLabel: null,
+    noUnsubscribeFooter: true,
+    personal: true,
   },
   appointment_rescheduled: {
     key: 'appointment_rescheduled',
@@ -203,6 +214,8 @@ export const TEMPLATE_DEFS: Record<TemplateKey, TemplateDef> = {
     timing: null,
     sendHourDefault: null,
     actionLabel: null,
+    noUnsubscribeFooter: true,
+    personal: true,
   },
   post_visit: {
     key: 'post_visit',

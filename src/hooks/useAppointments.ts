@@ -353,10 +353,12 @@ export function useAppointmentsForRange(startIso: string, endIsoExclusive: strin
     const reminded = new Map<string, 'email' | 'sms'>();
     if (openIds.length > 0) {
       const [mail, sms] = await Promise.all([
+        // The confirmation email counts too when it carried the confirm link
+        // (booked with "Pošlji … za potrditev", migration 101).
         supabase
           .from('email_log')
-          .select('appointment_id, sent_at')
-          .eq('email_type', 'appointment_reminder')
+          .select('appointment_id, sent_at, email_type')
+          .in('email_type', ['appointment_reminder', 'appointment_confirmation'])
           .in('status', ['sent', 'delivered'])
           .in('appointment_id', openIds),
         supabase.from('appointment_reminders').select('appointment_id, delivery_status, sent_at').in('appointment_id', openIds),
@@ -368,7 +370,10 @@ export function useAppointmentsForRange(startIso: string, endIsoExclusive: strin
         return !since || Date.parse(r.sent_at as string) >= Date.parse(since);
       };
       if (stale()) return;
-      for (const r of mail.data ?? []) if (current(r)) reminded.set(r.appointment_id as string, 'email');
+      for (const r of mail.data ?? []) {
+        if (r.email_type === 'appointment_confirmation' && !requestedAt.get(r.appointment_id as string)) continue;
+        if (current(r)) reminded.set(r.appointment_id as string, 'email');
+      }
       for (const r of sms.data ?? []) {
         if (current(r) && !['FAILED', 'REJECTED', 'CANCELLED'].includes((r.delivery_status as string | null) ?? '')) {
           reminded.set(r.appointment_id as string, 'sms');

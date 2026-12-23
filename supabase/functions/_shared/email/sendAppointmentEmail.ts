@@ -19,7 +19,7 @@ export function unsubscribeUrl(token: string): string {
 }
 
 export const APPOINTMENT_SELECT =
-  'id, starts_at, ends_at, service, practice_id, patients(id, first_name, last_name, email, email_opt_out), practices(id, name, contact_email, email_sending_mode, custom_domain, custom_domain_sender_local_part, custom_domain_verified), therapists(name)';
+  'id, starts_at, ends_at, service, practice_id, confirm_requested_at, patients(id, first_name, last_name, email, email_opt_out), practices(id, name, contact_email, email_sending_mode, custom_domain, custom_domain_sender_local_part, custom_domain_verified), therapists(name)';
 
 interface PatientJoin {
   id: string;
@@ -43,6 +43,7 @@ interface AppointmentRow {
   ends_at: string;
   service: string | null;
   practice_id: string;
+  confirm_requested_at: string | null;
   patients: PatientJoin | null;
   practices: PracticeJoin | null;
   therapists: { name: string } | null;
@@ -160,7 +161,20 @@ export async function sendAppointmentEmail(
     const token = await ensureConfirmToken(supabase, appointment.id);
     if (token) actionUrl = confirmPageUrl(token);
   }
-  const content = renderTemplate(templateKey, override, vars, { practiceName: practice.name, unsubscribeUrl: unsubscribeLink, actionUrl });
+  // A new appointment booked with "Pošlji e-pošto in SMS za potrditev
+  // termina": the confirmation carries that link, so the patient gets ONE
+  // email (migration 101 — the reminder email isn't sent on insert any more).
+  let extraAction: { label: string; url: string; intro: string } | undefined;
+  if (templateKey === 'appointment_confirmation' && appointment.confirm_requested_at) {
+    const token = await ensureConfirmToken(supabase, appointment.id);
+    if (token) extraAction = { label: 'Potrdite ali odpovejte termin', url: confirmPageUrl(token), intro: 'Prosimo, sporočite nam, ali boste prišli:' };
+  }
+  const content = renderTemplate(templateKey, override, vars, {
+    practiceName: practice.name,
+    unsubscribeUrl: unsubscribeLink,
+    actionUrl,
+    extraAction,
+  });
 
   let attachmentIcs: { filename: string; content: string; method: 'REQUEST' | 'CANCEL' } | null = null;
   if (def.ics) {
@@ -191,6 +205,7 @@ export async function sendAppointmentEmail(
       replyTo: practice.contact_email,
       subject: content.subject,
       html: content.html,
+      text: content.text,
       attachmentIcs,
     });
     await logEmail(supabase, {

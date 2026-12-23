@@ -11020,3 +11020,36 @@ begin
   return new;
 end;
 $$;
+
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/101_one_email_on_booking.sql.
+-- ---------------------------------------------------------------------------
+create or replace function public.send_confirm_request_email()
+returns trigger
+language plpgsql security definer set search_path = public, pg_temp
+as $$
+begin
+  if new.confirm_requested_at is null then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and new.confirm_requested_at is not distinct from old.confirm_requested_at then
+    return new;
+  end if;
+  if tg_op = 'INSERT' and not exists (
+    select 1 from public.email_templates t
+    where t.practice_id = new.practice_id and t.template_key = 'appointment_confirmation' and not t.enabled
+  ) then
+    return new;
+  end if;
+  perform net.http_post(
+    url := public.edge_function_url('send-appointment-reminder-emails'),
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets where name = 'edge_function_service_role_key')
+    ),
+    body := jsonb_build_object('appointmentId', new.id)
+  );
+  return new;
+end;
+$$;

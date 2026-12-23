@@ -95,9 +95,33 @@ export interface SendEmailInput {
   replyTo?: string | null;
   subject: string;
   html: string;
+  /** Plain-text version sent alongside the HTML; derived from the HTML when
+      not given. Gmail treats HTML-only mail as bulk (Gregor 2026-12-23). */
+  text?: string;
   attachmentIcs?: { filename: string; content: string; method?: 'REQUEST' | 'CANCEL' } | null;
   /** Other files (e.g. an invoice PDF), already base64-encoded. */
   attachments?: { filename: string; contentType: string; base64: string }[];
+}
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' };
+
+/** A readable plain-text version of our own email HTML: links as
+ *  "label: url", paragraphs and line breaks kept. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<head[\s\S]*?<\/head>/gi, '')
+    .replace(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, label: string) => {
+      const text = label.replace(/<[^>]+>/g, '').trim();
+      return text && text !== href ? `${text}: ${href}` : href;
+    })
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|h[1-6]|tr|div|li)>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_m, e: string) => ENTITIES[e])
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export async function sendEmail(input: SendEmailInput): Promise<{ messageId: string | null }> {
@@ -118,12 +142,25 @@ export async function sendEmail(input: SendEmailInput): Promise<{ messageId: str
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
   ];
 
+  // multipart/alternative: plain text first, HTML second (clients show the
+  // last one they can render).
+  const altBoundary = `----=_Alt_${crypto.randomUUID()}`;
+  const text = (input.text ?? '').trim() || htmlToText(input.html);
   const htmlPart = [
     `--${boundary}`,
+    `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+    '',
+    `--${altBoundary}`,
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(utf8Base64(text)),
+    `--${altBoundary}`,
     'Content-Type: text/html; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
     wrapBase64(utf8Base64(input.html)),
+    `--${altBoundary}--`,
   ].join('\r\n');
 
   const icsPart = input.attachmentIcs

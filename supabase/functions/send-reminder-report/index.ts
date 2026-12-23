@@ -133,19 +133,37 @@ async function sendReport(practice: PracticeRow, settings: SettingsRow | null): 
     admin.from('appointment_reminders').select('appointment_id, delivery_status').in('appointment_id', ids).order('sent_at'),
     admin
       .from('email_log')
-      .select('appointment_id, status')
-      .eq('email_type', 'appointment_reminder')
+      .select('appointment_id, status, email_type, sent_at')
+      .in('email_type', ['appointment_reminder', 'appointment_confirmation'])
       .in('appointment_id', ids)
       .order('sent_at'),
   ]);
   const smsBy = new Map((sms ?? []).map((r) => [r.appointment_id as string, (r.delivery_status as string | null) ?? 'SENT']));
-  const mailBy = new Map((mail ?? []).map((r) => [r.appointment_id as string, r.status as string]));
+  // A confirmation email counts only when it carried the confirm link: the
+  // booking asked for confirmation (migration 101 — one email on booking).
+  const requestedBy = new Map([...appointments, ...requestedTomorrow].map((a) => [a.id, a.confirm_requested_at]));
+  const mailBy = new Map(
+    (mail ?? [])
+      .filter((r) => {
+        if (r.email_type === 'appointment_reminder') return true;
+        const requested = requestedBy.get(r.appointment_id as string);
+        return !!requested && (r.sent_at as string) >= requested;
+      })
+      .map((r) => [r.appointment_id as string, r.status as string])
+  );
+  const { data: smsSettings } = await admin
+    .from('practice_settings')
+    .select('sms_require_consent')
+    .eq('practice_id', practice.id)
+    .maybeSingle();
+  const requireConsent = (smsSettings?.sms_require_consent as boolean | undefined) ?? true;
 
   function smsText(a: AppointmentRow): string {
     const s = smsBy.get(a.id);
     if (s) return SMS_LABELS[s] ?? s;
     if (!a.patients?.phone) return 'ni telefona';
-    if (a.patients.sms_consent_status !== 'granted') return 'ni soglasja za SMS';
+    if (a.patients.sms_consent_status === 'declined') return 'SMS zavrnil(a)';
+    if (requireConsent && a.patients.sms_consent_status !== 'granted') return 'ni soglasja za SMS';
     return 'ni poslan';
   }
   function mailText(a: AppointmentRow): string {
