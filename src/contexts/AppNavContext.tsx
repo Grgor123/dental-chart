@@ -11,6 +11,8 @@ export interface AppNav {
   goLab?: () => void;
   /** Menu "Poročila" (KPIs, commissions, accounting export — migration 097). */
   goReports?: () => void;
+  /** Menu "SMS" (SmsTemplates.tsx). */
+  goSms?: () => void;
   /** Opens an invoice; `sale` = a quick sale started with "+ Prodaja" (migration 070). */
   openInvoice?: (invoiceId: string, options?: { sale?: boolean }) => void;
   /** Registers (or clears, with null) "are there unsaved changes?". */

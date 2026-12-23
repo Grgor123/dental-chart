@@ -17,6 +17,7 @@ import { PracticeProvider, usePracticeContext } from './contexts/PracticeContext
 import { LabApp } from './pages/lab/LabApp';
 import { LabOrders } from './pages/LabOrders';
 import { Reports } from './pages/Reports';
+import { SmsTemplates } from './pages/SmsTemplates';
 import { loadPatientListItem } from './hooks/usePatients';
 import { AppNavContext } from './contexts/AppNavContext';
 import { Warehouse } from './pages/Warehouse';
@@ -53,6 +54,7 @@ type Route =
   | { page: 'chart'; patientId: string; patientLabel: string; patient: PatientListItem; openLabOrderId?: string }
   | { page: 'lab'; openOrderId?: string }
   | { page: 'reports' }
+  | { page: 'sms' }
   | { page: 'calendar' }
   | { page: 'email' }
   | { page: 'settings'; section?: string }
@@ -195,6 +197,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
   const goWarehouse = () => go({ page: 'warehouse' });
   const goLab = () => go({ page: 'lab' });
   const goReports = () => go({ page: 'reports' });
+  const goSms = () => go({ page: 'sms' });
   async function openLabOrder(patientId: string, orderId: string) {
     const patient = await loadPatientListItem(patientId);
     if (!patient) return;
@@ -209,7 +212,7 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
     setRoute((from) => ({ page: 'invoice', invoiceId, returnTo: from.page === 'invoice' ? from.returnTo : from, sale: options?.sale }));
 
   return (
-    <AppNavContext.Provider value={{ goWarehouse, goLab, goReports, openInvoice, setLeaveGuard, confirmLeave, goMobile }}>
+    <AppNavContext.Provider value={{ goWarehouse, goLab, goReports, goSms, openInvoice, setLeaveGuard, confirmLeave, goMobile }}>
       {page()}
       {pendingLeave && (
         <ConfirmDialog
@@ -247,6 +250,20 @@ function SignedInApp({ onSignOut }: { onSignOut: () => void }) {
     if (route.page === 'reports') {
       return (
         <Reports
+          key={navCount}
+          onBack={goList}
+          onSignOut={onSignOut}
+          onNavigateCalendar={goCalendar}
+          onNavigateEmail={goEmail}
+          onNavigateSettings={goSettings}
+          onNavigateInvoices={goInvoices}
+        />
+      );
+    }
+
+    if (route.page === 'sms') {
+      return (
+        <SmsTemplates
           key={navCount}
           onBack={goList}
           onSignOut={onSignOut}

@@ -663,9 +663,9 @@ Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
 asking; 096 Google Calendar sync, see "Google Calendar sync"; 097 reports and
 commissions, see "Poročila"; 098 patient import, see "Patient import"; 099 future appointments import, same
-section). `supabase/schema.sql`
+section; 100 the SMS menu (templates, on / off), see "SMS appointment reminders and consent"). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(099 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(100 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -4798,6 +4798,36 @@ a deliberate compliance decision, not a routine text edit. This is a
 solid, defensible default, not a substitute for a real compliance sign-off
 from whoever handles the practice's own ZVOP-3 obligations.
 
+**Menu "SMS"** (migration 100, Gregor 2026-12-23; built, not yet run /
+tested) — `pages/SmsTemplates.tsx`, `hooks/useSmsTemplates.ts`, like the
+E-pošta page: one tab per automatic SMS — **Opomnik** (2 days before at
+14:00), **Potrditev termina** (2 hours after "Pošlji e-pošto in SMS za
+potrditev termina") and **Soglasje za SMS** (on setting a phone). Each:
+"Pošiljanje vklopljeno", text with placeholders (`{ordinacija}` `{ime}`
+`{priimek}` `{datum}` `{ura}` `{povezava}` — the link is required), preview
+with the length in SMS (č/š/ž → Unicode, 70 characters), "Čaka na
+pošiljanje" (the next 14:00 run's appointments with who gets it and why not;
+requested confirmations with their time) and "Zadnje poslano". Timing is
+fixed for now. Above the tabs: **Ime ordinacije v SMS**
+(`practice_settings.sms_sender_name`, null = the practice's name; Monika's
+practice set to "Zobozdravstvo Goslar") and **"Opomnike pošiljaj le
+pacientom, ki so dali soglasje"** (`sms_require_consent`, default on; off =
+anyone with a phone who hasn't declined — for practices that don't ask for
+SMS consent, Gregor's point). Defaults and helpers in
+`_shared/sms/templateDefs.ts` (shared with the functions); overrides in
+`sms_templates` (owners write, everyone reads). A switched-off consent SMS:
+the trigger returns early, consent status left as it is; "Uvozi paciente"
+hides its consent tick. Hand-written SMS aren't affected. Isolation 4ar.
+**Short links** (Gregor 2026-12-23, so a reminder fits one SMS): SMS carry
+`https://dental-chart.pages.dev/c/<token>` (confirm) and `/s/<token>`
+(consent) — `smsLinkUrl()` in `_shared/publicPages.ts`; `public/_redirects`
+on Cloudflare Pages forwards them (302) to the GitHub Pages pages with
+`&p=<dev project ref>`. Emails keep the long links. **When production gets
+its own project**, main's `_redirects` must name it (or the secret
+`SHORT_LINK_BASE` points each project at its own host). The short links
+only work once `_redirects` is on main — deploy the two functions after
+releasing. Deploy `request-sms-consent`, `send-appointment-reminders`.
+
 **The reminder send itself** (`send-appointment-reminders`, a scheduled
 Edge Function) targets appointments starting exactly 2 days ahead, at
 **14:00 Europe/Ljubljana**, skipping anyone whose consent isn't `granted`
@@ -7390,7 +7420,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-23 (future appointments import tested, migration 099).*
+*Last updated: 2026-12-23 (menu SMS — automatic SMS texts, on / off, queue, migration 100).*
+
+*Previous entry: 2026-12-23 (future appointments import tested, migration 099).*
 
 *Previous entry: 2026-12-22 (patient import from CSV / Excel, migration 098).*
 

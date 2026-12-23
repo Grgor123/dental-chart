@@ -1333,6 +1333,21 @@ async function main() {
     }
   }
 
+  // 4ar. SMS templates (100) — another practice's SMS text / on-off can't be
+  // written or read.
+  if (account1PracticeId) {
+    const { error: foreignSmsError } = await client2
+      .from('sms_templates')
+      .insert({ practice_id: account1PracticeId, template_key: 'sms_consent', enabled: false });
+    check(
+      "account 2 cannot switch off account 1's consent SMS",
+      !!foreignSmsError,
+      foreignSmsError ? foreignSmsError.message : 'insert unexpectedly succeeded'
+    );
+    const { data: leakedSms } = await client2.from('sms_templates').select('id').eq('practice_id', account1PracticeId);
+    check("account 2 can't read account 1's SMS templates", (leakedSms?.length ?? 0) === 0, `returned ${leakedSms?.length ?? 0} rows`);
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,

@@ -31,6 +31,7 @@ const SUBMENU_ITEMS = [
   { key: 'porocila', label: 'Poročila' },
   { key: 'sporocila', label: 'Sporočila' },
   { key: 'eposta', label: 'E-pošta' },
+  { key: 'sms', label: 'SMS' },
   { key: 'nastavitve', label: 'Nastavitve' },
 ] as const;
 
@@ -159,7 +160,9 @@ export function AppNavShell({
                             ? nav.goLab
                             : key === 'porocila'
                               ? nav.goReports
-                              : undefined
+                              : key === 'sms'
+                                ? nav.goSms
+                                : undefined
             }
             className={`rounded-full px-3 py-1.5 text-sm font-medium ${
               key === activeSubmenu

@@ -1,0 +1,5 @@
+# Short links in SMS (supabase/functions/_shared/publicPages.ts smsLinkUrl):
+# forwarded to the patient pages on GitHub Pages with the project ref.
+# When production gets its own Supabase project, main's copy points at it.
+/c/:token https://grgor123.github.io/dental-chart/appointment-confirm.html?token=:token&p=aqubyxhudwxhfkhihgtk 302
+/s/:token https://grgor123.github.io/dental-chart/sms-consent.html?token=:token&p=aqubyxhudwxhfkhihgtk 302

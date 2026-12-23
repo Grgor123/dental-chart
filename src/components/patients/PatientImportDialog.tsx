@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { supabase } from '../../lib/supabase';
 import type { ImportPatientRow, PatientListItem } from '../../hooks/usePatients';
 import { downloadText, readSpreadsheet } from '../../lib/spreadsheet';
 import { buildPatientPreview, patientTemplateCsv, type ImportPreviewRow } from '../../lib/patientImport';
@@ -36,6 +37,19 @@ export function PatientImportDialog({ patients, onImport, onClose }: Props) {
   const [requestConsent, setRequestConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<number | null>(null);
+  // The consent SMS switched off in menu SMS (migration 100): nothing would
+  // be sent, so the option isn't offered.
+  const [smsAutomatic, setSmsAutomatic] = useState(true);
+  useEffect(() => {
+    void supabase
+      .from('sms_templates')
+      .select('enabled')
+      .eq('template_key', 'sms_consent')
+      .maybeSingle()
+      .then(({ data, error: e }) => {
+        if (!e && data?.enabled === false) setSmsAutomatic(false);
+      });
+  }, []);
 
   const counts = useMemo(() => {
     const list = rows ?? [];
@@ -195,7 +209,7 @@ export function PatientImportDialog({ patients, onImport, onClose }: Props) {
                   )}
                 </div>
 
-                {counts.withPhone > 0 && (
+                {counts.withPhone > 0 && smsAutomatic && (
                   <label className="flex items-start gap-2 text-sm">
                     <input type="checkbox" checked={requestConsent} onChange={(e) => setRequestConsent(e.target.checked)} className="mt-0.5" />
                     <span>

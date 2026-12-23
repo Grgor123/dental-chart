@@ -18,8 +18,10 @@
 // nodes (read via the n8n API) — auth is a plain `apiKey` header, phone
 // goes in a `destinations` array, `message` is a {content, isUnicode}
 // object, and a successful response is `{ messages: [{ messageId }] }`.
-import { confirmPageUrl, ensureConfirmToken } from '../_shared/confirmToken.ts';
+import { ensureConfirmToken } from '../_shared/confirmToken.ts';
+import { smsLinkUrl } from '../_shared/publicPages.ts';
 import { SMS_REMINDER_DAYS_BEFORE, SMS_REMINDER_HOUR } from '../_shared/email/templateDefs.ts';
+import { renderSms, smsBodyFor, smsDateTime, smsNeedsUnicode, type SmsTemplateKey } from '../_shared/sms/templateDefs.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -46,6 +48,8 @@ function toLjubljanaYmd(iso: string): string {
 }
 
 interface PatientJoin {
+  first_name: string | null;
+  last_name: string | null;
   phone: string | null;
   sms_consent_status: string;
 }
@@ -60,10 +64,50 @@ const SMS_UNTIL_HOUR = 20;
 
 interface AppointmentJoin {
   id: string;
+  practice_id: string;
   starts_at: string;
   status: string;
   confirm_requested_at: string | null;
   patients: PatientJoin | null;
+}
+
+// Menu SMS (migration 100), per practice: the two texts, whether each is on,
+// the name for {ordinacija} and whether reminders need SMS consent.
+interface PracticeSms {
+  senderName: string;
+  requireConsent: boolean;
+  templates: Partial<Record<SmsTemplateKey, { body: string | null; enabled: boolean }>>;
+}
+const practiceSms = new Map<string, PracticeSms>();
+
+async function loadPracticeSms(practiceIds: string[]): Promise<void> {
+  const ids = [...new Set(practiceIds)].filter((id) => !practiceSms.has(id));
+  if (ids.length === 0) return;
+  const [practices, settings, templates] = await Promise.all([
+    supabase.from('practices').select('id, name').in('id', ids),
+    supabase.from('practice_settings').select('practice_id, sms_sender_name, sms_require_consent').in('practice_id', ids),
+    supabase.from('sms_templates').select('practice_id, template_key, body, enabled').in('practice_id', ids),
+  ]);
+  if (practices.error || settings.error || templates.error) {
+    throw new Error((practices.error ?? settings.error ?? templates.error)!.message);
+  }
+  for (const id of ids) {
+    const p = (practices.data ?? []).find((r) => r.id === id);
+    const st = (settings.data ?? []).find((r) => r.practice_id === id);
+    const entry: PracticeSms = {
+      senderName: ((st?.sms_sender_name as string | null) ?? '').trim() || ((p?.name as string | undefined) ?? ''),
+      requireConsent: (st?.sms_require_consent as boolean | undefined) ?? true,
+      templates: {},
+    };
+    for (const t of (templates.data ?? []).filter((r) => r.practice_id === id)) {
+      entry.templates[t.template_key as SmsTemplateKey] = { body: t.body as string | null, enabled: t.enabled as boolean };
+    }
+    practiceSms.set(id, entry);
+  }
+}
+
+function templateOn(appt: AppointmentJoin, key: SmsTemplateKey): boolean {
+  return practiceSms.get(appt.practice_id)?.templates[key]?.enabled !== false;
 }
 
 /** Has this appointment had an SMS since `sinceIso` (or ever, if null)? */
@@ -74,20 +118,26 @@ async function smsSentSince(appointmentId: string, sinceIso: string | null): Pro
   return (data ?? []).length > 0;
 }
 
-async function sendSms(appt: AppointmentJoin): Promise<boolean> {
+async function sendSms(appt: AppointmentJoin, key: SmsTemplateKey): Promise<boolean> {
   const patient = appt.patients as PatientJoin;
   // The appointment's own token (migration 052) — the reminder email's
   // link is the same one, so either answer counts.
   const token = (await ensureConfirmToken(supabase, appt.id)) ?? randomToken();
-  const time = new Date(appt.starts_at).toLocaleString('sl-SI', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Ljubljana' });
+  const config = practiceSms.get(appt.practice_id);
   // Points at the GitHub Pages page, not this Edge Function's own URL —
   // see appointment-confirm's own comment for why (Supabase won't serve
   // real HTML from *.supabase.co).
-  const link = confirmPageUrl(token);
-  // Plain ASCII (no š/č/ž), matching the sibling n8n workflow's own
-  // reminder text convention (isUnicode: false below) — GSM-7 keeps this
-  // a single, cheaper SMS segment.
-  const message = `Zobozdravstvo Goslar: opomnik na termin ${time}. Ali pridete? ${link}`;
+  // Short link (/c/<token>) so the reminder fits one SMS.
+  const link = smsLinkUrl('appointment-confirm.html', token);
+  const { datum, ura } = smsDateTime(appt.starts_at);
+  const message = renderSms(smsBodyFor(key, config?.templates[key]?.body), {
+    ordinacija: config?.senderName ?? '',
+    ime: patient.first_name ?? '',
+    priimek: patient.last_name ?? '',
+    datum,
+    ura,
+    povezava: link,
+  });
 
   // The reminder row is written FIRST: it is what tells the next run (every
   // 15 minutes) that this SMS went out. Written after sending, a failed
@@ -115,7 +165,7 @@ async function sendSms(appt: AppointmentJoin): Promise<boolean> {
     body: JSON.stringify({
       sender: LERTIFY_SENDER,
       destinations: [patient.phone],
-      message: { content: message, isUnicode: false },
+      message: { content: message, isUnicode: smsNeedsUnicode(message) },
       deliveryReportUrl: `${SUPABASE_URL}/functions/v1/lertify-delivery-webhook`,
     }),
   }).catch(() => null);
@@ -133,11 +183,16 @@ async function sendSms(appt: AppointmentJoin): Promise<boolean> {
   return true;
 }
 
+/** Phone on file and allowed: consent given, or — when the practice doesn't
+ *  require consent (menu SMS) — anyone who hasn't declined. */
 function canText(appt: AppointmentJoin): boolean {
-  return !!appt.patients?.phone && appt.patients.sms_consent_status === 'granted';
+  const patient = appt.patients;
+  if (!patient?.phone || patient.sms_consent_status === 'declined') return false;
+  if (patient.sms_consent_status === 'granted') return true;
+  return practiceSms.get(appt.practice_id)?.requireConsent === false;
 }
 
-const SELECT = 'id, starts_at, status, confirm_requested_at, patients(phone, sms_consent_status)';
+const SELECT = 'id, practice_id, starts_at, status, confirm_requested_at, patients(first_name, last_name, phone, sms_consent_status)';
 
 // Runs every 15 minutes (migration 055). Two sends:
 //   1. the regular reminder at 14:00, SMS_REMINDER_DAYS_BEFORE days ahead,
@@ -150,6 +205,8 @@ Deno.serve(async (req) => {
   if (req.headers.get('Authorization') !== `Bearer ${SERVICE_ROLE_KEY}`) {
     return new Response('Unauthorized', { status: 401 });
   }
+  // Read fresh every run (a warm worker keeps module state between runs).
+  practiceSms.clear();
   const hour = ljubljanaHour();
   const now = Date.now();
   let regular = 0;
@@ -168,12 +225,14 @@ Deno.serve(async (req) => {
       // Already answered → no SMS.
       .not('status', 'in', '(cancelled,completed,confirmed,no_show)');
     if (error) return new Response(`Query failed: ${error.message}`, { status: 500 });
-    for (const appt of (data ?? []) as unknown as AppointmentJoin[]) {
-      if (toLjubljanaYmd(appt.starts_at) !== targetYmd || !canText(appt)) continue;
+    const rows = (data ?? []) as unknown as AppointmentJoin[];
+    await loadPracticeSms(rows.map((a) => a.practice_id));
+    for (const appt of rows) {
+      if (toLjubljanaYmd(appt.starts_at) !== targetYmd || !templateOn(appt, 'sms_reminder') || !canText(appt)) continue;
       // A fresh request is handled by send 2, two hours after it.
       if (appt.confirm_requested_at && Date.parse(appt.confirm_requested_at) > now - REQUEST_SMS_DELAY_MS) continue;
       if (await smsSentSince(appt.id, appt.confirm_requested_at)) continue;
-      if (await sendSms(appt)) regular++;
+      if (await sendSms(appt, 'sms_reminder')) regular++;
     }
   }
 
@@ -188,10 +247,12 @@ Deno.serve(async (req) => {
       .gt('starts_at', new Date(now).toISOString())
       .in('status', ['scheduled', 'sent']);
     if (error) return new Response(`Query failed: ${error.message}`, { status: 500 });
-    for (const appt of (data ?? []) as unknown as AppointmentJoin[]) {
-      if (!canText(appt)) continue;
+    const rows = (data ?? []) as unknown as AppointmentJoin[];
+    await loadPracticeSms(rows.map((a) => a.practice_id));
+    for (const appt of rows) {
+      if (!templateOn(appt, 'sms_confirm_request') || !canText(appt)) continue;
       if (await smsSentSince(appt.id, appt.confirm_requested_at)) continue;
-      if (await sendSms(appt)) requested++;
+      if (await sendSms(appt, 'sms_confirm_request')) requested++;
     }
   }
 

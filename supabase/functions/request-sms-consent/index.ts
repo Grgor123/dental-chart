@@ -19,7 +19,8 @@
 // than guessed — auth is a plain `apiKey` header (not `Authorization:
 // Bearer`), phone goes in a `destinations` array, and `message` is an
 // object ({content, isUnicode}), not a plain string.
-import { publicPageUrl } from '../_shared/publicPages.ts';
+import { smsLinkUrl } from '../_shared/publicPages.ts';
+import { renderSms, smsBodyFor, smsNeedsUnicode } from '../_shared/sms/templateDefs.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -49,21 +50,38 @@ Deno.serve(async (req) => {
   const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
   const { data: patient, error } = await supabase
     .from('patients')
-    .select('id, phone')
+    .select('id, phone, practice_id, practices(name)')
     .eq('id', patientId)
     .single();
   if (error || !patient) return new Response('Patient not found', { status: 404 });
   if (!patient.phone) return new Response('No phone on file', { status: 200 });
 
+  // Menu SMS (migration 100): the practice's own text, or switched off.
+  const [{ data: template }, { data: settings }] = await Promise.all([
+    supabase
+      .from('sms_templates')
+      .select('body, enabled')
+      .eq('practice_id', patient.practice_id)
+      .eq('template_key', 'sms_consent')
+      .maybeSingle(),
+    supabase.from('practice_settings').select('sms_sender_name').eq('practice_id', patient.practice_id).maybeSingle(),
+  ]);
+  if (template && template.enabled === false) return new Response('Consent SMS switched off', { status: 200 });
+  const practiceRow = patient.practices as { name?: string } | { name?: string }[] | null;
+  const practiceName = (Array.isArray(practiceRow) ? practiceRow[0]?.name : practiceRow?.name) ?? '';
+  const senderName = (settings?.sms_sender_name as string | null | undefined)?.trim() || practiceName;
+
   const token = randomToken();
-  const consentText =
-    'Zobozdravstvo Goslar bo na to številko pošiljal SMS opomnike pred vašimi termini. S klikom na spodnji gumb se s tem strinjate.';
+  const consentText = `${senderName} bo na to številko pošiljal SMS opomnike pred vašimi termini. S klikom na spodnji gumb se s tem strinjate.`;
 
   // Points at the GitHub Pages page, not this Edge Function's own URL —
   // see sms-consent-confirm's own comment for why (Supabase won't serve
   // real HTML from *.supabase.co).
-  const link = publicPageUrl('sms-consent.html', token);
-  const message = `Zobozdravstvo Goslar: za prejemanje SMS opomnikov o terminih potrdite tukaj: ${link}`;
+  const link = smsLinkUrl('sms-consent.html', token);
+  const message = renderSms(smsBodyFor('sms_consent', template?.body as string | null | undefined), {
+    ordinacija: senderName,
+    povezava: link,
+  });
 
   const consentRow = { patient_id: patientId, consent_token: token, consent_text: consentText };
   // message_text (migration 030) is the SMS as sent, shown in the patient's
@@ -80,7 +98,7 @@ Deno.serve(async (req) => {
     body: JSON.stringify({
       sender: LERTIFY_SENDER,
       destinations: [patient.phone],
-      message: { content: message, isUnicode: false },
+      message: { content: message, isUnicode: smsNeedsUnicode(message) },
     }),
   });
   if (!lertifyRes.ok) {
