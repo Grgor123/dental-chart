@@ -237,7 +237,7 @@ export async function loadRecentSms(key: SmsTemplateKey): Promise<{ rows: SentRo
       rows: (data ?? []).map((r) => ({
         id: r.id as string,
         sentAt: r.requested_at as string,
-        patientName: nameOf(one(r.patients as { first_name: string; last_name: string } | null)),
+        patientName: nameOf(one(r.patients as unknown as { first_name: string; last_name: string } | null)),
         text: (r.message_text as string | null) ?? null,
         delivery: null,
       })),
@@ -252,7 +252,7 @@ export async function loadRecentSms(key: SmsTemplateKey): Promise<{ rows: SentRo
   const rows: SentRow[] = [];
   for (const r of data ?? []) {
     const appt = one(
-      r.appointments as
+      r.appointments as unknown as
         | { confirm_requested_at: string | null; patients: { first_name: string; last_name: string } | null }
         | { confirm_requested_at: string | null; patients: { first_name: string; last_name: string } | null }[]
         | null
