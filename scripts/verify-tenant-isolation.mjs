@@ -1307,6 +1307,32 @@ async function main() {
     if (mine) await client2.from('patients').delete().eq('id', mine.id);
   }
 
+  // 4aq. Appointment import (099) — only for the caller's own patients and
+  // team; another practice's patient is refused.
+  {
+    const start = new Date(Date.now() + 30 * 86_400_000);
+    start.setMinutes(0, 0, 0);
+    const end = new Date(start.getTime() + 30 * 60_000);
+    if (foreignPatientId) {
+      const { error: foreignError } = await client2.rpc('import_appointments', {
+        p_rows: [{ patient_id: foreignPatientId, starts_at: start.toISOString(), ends_at: end.toISOString() }],
+      });
+      check("account 2 cannot import an appointment for account 1's patient", !!foreignError, foreignError ? foreignError.message : 'rpc unexpectedly succeeded');
+    }
+    const marker = `Termin${Date.now()}`;
+    await client2.rpc('import_patients', { p_rows: [{ first_name: 'Test', last_name: marker }], p_request_sms_consent: false });
+    const { data: own } = await client2.from('patients').select('id').eq('last_name', marker).maybeSingle();
+    if (own) {
+      const { data: n, error: ownError } = await client2.rpc('import_appointments', {
+        p_rows: [{ patient_id: own.id, starts_at: start.toISOString(), ends_at: end.toISOString(), service: 'Test' }],
+      });
+      check('account 2 can import an appointment for its own patient', !ownError && n === 1, ownError ? ownError.message : `returned ${n}`);
+      const { data: seen } = await client1.from('appointments').select('id').eq('patient_id', own.id);
+      check("account 1 doesn't see account 2's imported appointment", (seen?.length ?? 0) === 0, `returned ${seen?.length ?? 0} rows`);
+      await client2.from('patients').delete().eq('id', own.id); // the appointment goes with it
+    }
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,

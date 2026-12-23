@@ -662,9 +662,10 @@ removes a printed beli recept that was built and dropped on 2026-12-22 —
 Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
 asking; 096 Google Calendar sync, see "Google Calendar sync"; 097 reports and
-commissions, see "Poročila"; 098 patient import, see "Patient import"). `supabase/schema.sql`
+commissions, see "Poročila"; 098 patient import, see "Patient import"; 099 future appointments import, same
+section). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(098 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(099 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -6072,9 +6073,28 @@ patients).
 - **Tenant isolation**: section 4ap (an import lands in the caller's practice
   only, isn't visible to another; it sends no SMS consent request) — run
   2026-12-22 (201/201 reported).
-- **Not done**: future appointments / past visits / invoices from another
-  program (depends on what that program exports); updating existing patients
-  from the file.
+- **Future appointments** (migration 099, Gregor 2026-12-22; run, tested by
+  Gregor 2026-12-23): Koledar → **"Uvozi termine"** (owners;
+  `calendar/AppointmentImportDialog.tsx`, `lib/appointmentImport.ts`, tested
+  on a mixed sample). Patient by **št. interne evidence**, else name +
+  surname (+ birth date when the name is there more than once), else
+  "pacienta ni v aplikaciji" — never a guess (patients first via "Uvozi
+  paciente"). Date + start (also one "15.1.2027 9:00" cell or an Excel date
+  number with time), end or duration (minutes; none → 30 min with a
+  warning), dentist by name from Ekipa ("Monika Goslar", "Goslar Monika",
+  with naziv; unknown → Nedodeljen with a warning), storitev, opomba.
+  Skipped: past ones, ones already in the calendar (same patient + start),
+  repeats in the file. `import_appointments(p_rows)` (security definer,
+  owners, max 5000, all or nothing, status 'scheduled', source 'staff') sets
+  `app.appointment_import`: **no confirmation emails**
+  (`send_appointment_confirmation_email`) and **no "outside working hours"
+  refusal** (`check_appointment_hours`) — booked earlier. Reminders 2 days
+  before, Google Calendar sync and the audit log work as usual. Isolation
+  section 4aq (another practice's patient refused; own import not visible to
+  another practice) — passed 2026-12-23 (207/207).
+- **Not done**: past visits / invoices from another program (depends on
+  what that program exports — as dated text entries once a real export is
+  seen); updating existing patients from the file.
 
 ### Code review 2026-12-08
 
@@ -7370,7 +7390,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-22 (patient import from CSV / Excel, migration 098).*
+*Last updated: 2026-12-23 (future appointments import tested, migration 099).*
+
+*Previous entry: 2026-12-22 (patient import from CSV / Excel, migration 098).*
 
 *Previous entry: 2026-12-22 (Poročila — accounting export, commissions with the invoice's Izvajalec, KPI dashboard, migration 097).*
 

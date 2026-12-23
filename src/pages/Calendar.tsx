@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import PhoneInput from 'react-phone-number-input';
+import { AppointmentImportDialog } from '../components/calendar/AppointmentImportDialog';
 import 'react-phone-number-input/style.css';
 import { usePatients, type PatientListItem } from '../hooks/usePatients';
 import { usePracticeContext } from '../contexts/PracticeContext';
@@ -220,6 +221,7 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
   // members and assistants get no column; their appointments fall into
   // "Nedodeljen" but keep their color.
   const { therapists: allTherapists } = useTherapists();
+  const [importOpen, setImportOpen] = useState(false);
   // Working hours (migration 047): shading, free-slot search, booking warning.
   const { schedules } = useWorkingHours();
   // The clinic's hours and closed days (migration 048).
@@ -432,6 +434,18 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
     // exists there — see the pixel values it uses instead, all fixed
     // per-card heights), so this is a new, self-contained convention.
     <div className="flex h-screen flex-col overflow-hidden">
+      {importOpen && (
+        <AppointmentImportDialog
+          patients={patients}
+          therapists={allTherapists}
+          onImported={() => {
+            dayData.reload();
+            weekData.reload();
+            monthData.reload();
+          }}
+          onClose={() => setImportOpen(false)}
+        />
+      )}
       <AppNavShell
         userLabel={practiceName ?? undefined}
         onSignOut={onSignOut}
@@ -492,6 +506,16 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
             >
               + Nov termin
             </button>
+            {role === 'owner' && (
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                title="Prihodnji termini iz drugega programa (CSV / Excel)"
+                className="rounded border border-[var(--line,#ccd6d4)] bg-white px-3 py-2 text-sm font-medium text-[var(--ink-soft,#45524f)] hover:border-[var(--accent,#2e6e62)] hover:text-[var(--accent,#2e6e62)]"
+              >
+                Uvozi termine
+              </button>
+            )}
           </div>
         </div>
 

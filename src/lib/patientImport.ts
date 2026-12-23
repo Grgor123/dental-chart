@@ -68,7 +68,7 @@ export function patientTemplateCsv(): string {
   );
 }
 
-function norm(h: string): string {
+export function norm(h: string): string {
   return h
     .toLowerCase()
     .normalize('NFD')
@@ -82,26 +82,27 @@ function key(first: string, last: string): string {
   return `${norm(first)}|${norm(last)}`;
 }
 
-function isoFromParts(y: number, m: number, d: number): string | null {
+function isoFromParts(y: number, m: number, d: number, allowFuture = false): string | null {
   if (y < 100) y += y < 30 ? 2000 : 1900;
   const date = new Date(y, m - 1, d);
   if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null;
-  if (y < 1900 || date.getTime() > Date.now()) return null;
+  if (y < 1900 || (!allowFuture && date.getTime() > Date.now())) return null;
   return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
-/** "12.3.1980", "12. 3. 1980", "12/03/1980", "1980-03-12", "12.3.80", an Excel date number. */
-export function parseDate(text: string): string | null {
+/** "12.3.1980", "12. 3. 1980", "12/03/1980", "1980-03-12", "12.3.80", an Excel date number.
+ *  Birth dates by default (none in the future); `allowFuture` for appointments. */
+export function parseDate(text: string, allowFuture = false): string | null {
   const t = text.trim();
   if (!t) return null;
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t);
-  if (m) return isoFromParts(Number(m[1]), Number(m[2]), Number(m[3]));
+  if (m) return isoFromParts(Number(m[1]), Number(m[2]), Number(m[3]), allowFuture);
   m = /^(\d{1,2})\s*[./-]\s*(\d{1,2})\s*[./-]\s*(\d{2}|\d{4})\.?$/.exec(t);
-  if (m) return isoFromParts(Number(m[3]), Number(m[2]), Number(m[1]));
+  if (m) return isoFromParts(Number(m[3]), Number(m[2]), Number(m[1]), allowFuture);
   if (/^\d{4,5}(\.0+)?$/.test(t)) {
     // Excel serial date (days since 1899-12-30).
     const d = new Date(Date.UTC(1899, 11, 30) + Number(t) * 86_400_000);
-    return isoFromParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    return isoFromParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), allowFuture);
   }
   return null;
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { findNextFreeSlot, listFreeSlots, type BusyInterval, type FreeDay } from '../lib/nextFreeSlot';
 import type { PracticeSchedule, Schedule } from '../lib/workingHours';
+import type { ImportAppointmentRow } from '../lib/appointmentImport';
 
 // Native scheduling calendar — supabase/migrations/013_add_appointments.sql.
 // practice_id is auto-stamped server-side by a trigger derived from
@@ -71,6 +72,34 @@ export interface AppointmentFields {
 // hid e.g. a second booking made online). scheduleAppointment() creates a new
 // one, or reschedules/edits the one whose id is passed. Reloads when the
 // window regains focus, so a booking made meanwhile (calendar, website) shows.
+/** Future appointments import (migration 099, owners): all rows in one
+ *  transaction, no confirmation emails. */
+export async function importAppointments(rows: ImportAppointmentRow[]): Promise<{ imported?: number; error?: string }> {
+  const { data, error } = await supabase.rpc('import_appointments', { p_rows: rows });
+  if (error) return { error: error.message };
+  return { imported: data as number };
+}
+
+/** `${patientId}|${startsAt ISO}` of appointments already booked in a range (import duplicates). */
+export async function loadAppointmentStartKeys(fromIso: string, toIso: string): Promise<{ keys: Set<string>; error?: string }> {
+  const keys = new Set<string>();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('appointments')
+      .select('id, patient_id, starts_at')
+      .gte('starts_at', fromIso)
+      .lte('starts_at', toIso)
+      .neq('status', 'cancelled')
+      .order('starts_at')
+      .order('id')
+      .range(from, from + 999);
+    if (error) return { keys, error: error.message };
+    for (const r of data ?? []) keys.add(`${r.patient_id}|${new Date(r.starts_at as string).toISOString()}`);
+    if (!data || data.length < 1000) break;
+  }
+  return { keys };
+}
+
 export function useUpcomingAppointments(patientId: string) {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
