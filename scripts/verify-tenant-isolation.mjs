@@ -1348,6 +1348,23 @@ async function main() {
     check("account 2 can't read account 1's SMS templates", (leakedSms?.length ?? 0) === 0, `returned ${leakedSms?.length ?? 0} rows`);
   }
 
+  // 4as. No-show invoice item (104) — a practice can't remember another
+  // practice's Cenik item as its no-show service.
+  {
+    const { data: acc1Service } = await client1.from('services').select('id').limit(1).maybeSingle();
+    const { data: acc2Member } = await client2.from('practice_members').select('practice_id').limit(1).maybeSingle();
+    if (acc1Service && acc2Member) {
+      const { error: noShowSpoofError } = await client2
+        .from('practice_settings')
+        .upsert({ practice_id: acc2Member.practice_id, no_show_service_id: acc1Service.id });
+      check(
+        "account 2 can't use account 1's Cenik item as its no-show service",
+        !!noShowSpoofError,
+        noShowSpoofError ? noShowSpoofError.message : 'upsert unexpectedly succeeded'
+      );
+    }
+  }
+
   // 4ak. A LAB's account (090) — only when LAB_EMAIL / LAB_PASSWORD are given
   // (a lab invited from Nastavitve → Laboratoriji). It sees nothing of any
   // practice: no patients, visits, appointments, invoices, images, labs list,

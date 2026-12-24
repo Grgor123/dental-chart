@@ -51,7 +51,8 @@ import { contactDifferences, HealthBanner, HealthQuestionnaireModal } from '../c
 import type { ContactData } from '../../supabase/functions/_shared/questionnaire';
 import { MaterialsPanel } from '../components/materials/MaterialsPanel';
 import { materialLabel, useMaterialSettings, usePatientMaterials } from '../hooks/useMaterials';
-import { APPOINTMENT_STATUS_META } from '../lib/appointmentStatus';
+import { NoShowInvoiceDialog, type NoShowTarget } from '../components/calendar/NoShowInvoiceDialog';
+import { APPOINTMENT_STATUS_HINT, APPOINTMENT_STATUS_META, APPOINTMENT_STATUS_ORDER } from '../lib/appointmentStatus';
 import { SendMessageBox } from '../components/messages/SendMessageBox';
 import type { Surface, ToothStatus, EndoStage, PocketDepths, GumMargin, BleedingPoints } from '../types/dental';
 
@@ -596,6 +597,8 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
   const { appointments: upcomingAppointments, scheduleAppointment } = useUpcomingAppointments(patientId);
   const nextAppointment = upcomingAppointments[0] ?? null;
   const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
+  // Saved as "Ni se zglasil/-a" → offer the invoice for the missed visit (migration 104).
+  const [noShowTarget, setNoShowTarget] = useState<NoShowTarget | null>(null);
   const [appointmentModalOpen, setAppointmentModalOpen] = useState(false);
   const [appointmentModalError, setAppointmentModalError] = useState<string | null>(null);
   const [appointmentModalSaving, setAppointmentModalSaving] = useState(false);
@@ -727,6 +730,9 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
     }
     setAppointmentModalSaving(false);
     setAppointmentModalOpen(false);
+    if (editingAppointment && appointmentStatus === 'no_show' && editingAppointment.status !== 'no_show') {
+      setNoShowTarget({ appointmentId: editingAppointment.id, patientId, patientName: patientLabel, startsAt });
+    }
   }
 
   // ---- Frame 8: real cross-tooth visit rollup (usePatientHistory.ts) —
@@ -2350,6 +2356,16 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
           </div>
         )}
 
+        {noShowTarget && (
+          <NoShowInvoiceDialog
+            target={noShowTarget}
+            onOpenInvoice={(id) => {
+              setNoShowTarget(null);
+              void openInvoice(id);
+            }}
+            onClose={() => setNoShowTarget(null)}
+          />
+        )}
         {appointmentModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6" onClick={() => setAppointmentModalOpen(false)}>
             <div
@@ -2446,14 +2462,14 @@ export function PatientChart({ patientId, patientLabel, patient, initialLabOrder
                     />
                   </label>
                   {editingAppointment && (
-                    <label className="flex flex-col gap-1 text-sm text-[var(--ink-soft,#45524f)] w-48">
+                    <label className="flex flex-col gap-1 text-sm text-[var(--ink-soft,#45524f)] w-48" title={APPOINTMENT_STATUS_HINT}>
                       Status
                       <select
                         value={appointmentStatus}
                         onChange={(e) => setAppointmentStatus(e.target.value as AppointmentStatus)}
                         className="rounded border border-[var(--line,#ccd6d4)] px-3 py-2 text-[var(--ink,#1c2624)]"
                       >
-                        {(Object.keys(APPOINTMENT_STATUS_META) as AppointmentStatus[]).map((s) => (
+                        {APPOINTMENT_STATUS_ORDER.map((s) => (
                           <option key={s} value={s}>
                             {APPOINTMENT_STATUS_META[s].label}
                           </option>

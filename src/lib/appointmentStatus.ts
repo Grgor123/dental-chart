@@ -12,7 +12,13 @@ export const APPOINTMENT_STATUS_META: Record<AppointmentStatus, { label: string;
   no_show: { label: 'Ni se zglasil/-a', pillClass: 'bg-[#F5A623] text-white' },
 };
 
-export const APPOINTMENT_STATUS_ORDER: AppointmentStatus[] = ['scheduled', 'sent', 'confirmed', 'completed', 'no_show', 'cancelled'];
+// "Poslano" ('sent') was removed (migration 102 — the calendar circle shows
+// the reminder went out); it stays in the type only for old data.
+export const APPOINTMENT_STATUS_ORDER: AppointmentStatus[] = ['scheduled', 'confirmed', 'completed', 'no_show', 'cancelled'];
+
+/** Under the status choice: what the app changes by itself. */
+export const APPOINTMENT_STATUS_HINT =
+  'Samodejno: Potrjen / Odpovedan, ko pacient odgovori na povezavo; Opravljen, ko za termin izdate račun ali podpišete obisk. Ni se zglasil/-a označite sami.';
 
 // Grid-chip-only badge treatment (Calendar.tsx's day/week grid) — Frame 5's
 // plain status pill never shows these, only the label/color above. Green

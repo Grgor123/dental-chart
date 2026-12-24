@@ -11053,3 +11053,96 @@ begin
   return new;
 end;
 $$;
+
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/102_auto_completed_status.sql (+ 103).
+-- ---------------------------------------------------------------------------
+update public.appointments set status = 'scheduled' where status = 'sent';
+
+alter table public.appointments drop constraint appointments_status_check;
+alter table public.appointments
+  add constraint appointments_status_check check (status in ('scheduled', 'confirmed', 'completed', 'cancelled', 'no_show'));
+
+-- (The automatic "Opravljen" job from 102 was removed again by 103.)
+
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/104_no_show_invoice.sql.
+-- ---------------------------------------------------------------------------
+alter table public.practice_settings
+  add column no_show_service_id uuid references public.services(id) on delete set null;
+
+-- The remembered item must be the practice's own.
+create or replace function public.check_no_show_service()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.no_show_service_id is not null and not exists (
+    select 1 from public.services s where s.id = new.no_show_service_id and s.practice_id = new.practice_id
+  ) then
+    raise exception 'Storitev ne pripada tej ordinaciji.';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.check_no_show_service() from public, anon, authenticated;
+
+create trigger check_no_show_service_trigger
+  before insert or update of no_show_service_id on public.practice_settings
+  for each row execute function public.check_no_show_service();
+
+
+-- ---------------------------------------------------------------------------
+-- Baked in from supabase/migrations/105_completed_from_invoice_and_signature.sql.
+-- ---------------------------------------------------------------------------
+create or replace function public.complete_appointment_for_day(p_patient_id uuid, p_day date, p_appointment_id uuid default null)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  update public.appointments
+     set status = 'completed'
+   where status in ('scheduled', 'confirmed')
+     and starts_at <= now()
+     and (
+       (p_appointment_id is not null and id = p_appointment_id)
+       or (
+         p_appointment_id is null and p_patient_id is not null
+         and patient_id = p_patient_id
+         and (starts_at at time zone 'Europe/Ljubljana')::date = p_day
+       )
+     );
+end;
+$$;
+revoke all on function public.complete_appointment_for_day(uuid, date, uuid) from public, anon, authenticated;
+
+-- A. Invoice issued.
+create or replace function public.complete_appointment_on_invoice()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.status = 'issued' and old.status is distinct from 'issued' and new.kind = 'invoice'
+     and (new.appointment_id is not null or new.patient_id is not null) then
+    perform public.complete_appointment_for_day(new.patient_id, new.service_date, new.appointment_id);
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.complete_appointment_on_invoice() from public, anon, authenticated;
+
+create trigger complete_appointment_on_invoice_trigger
+  after update of status on public.invoices
+  for each row execute function public.complete_appointment_on_invoice();
+
+-- B. Visit signed.
+create or replace function public.complete_appointment_on_signature()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.signed_at is not null and old.signed_at is null then
+    perform public.complete_appointment_for_day(new.patient_id, new.date, null);
+  end if;
+  return new;
+end;
+$$;
+revoke all on function public.complete_appointment_on_signature() from public, anon, authenticated;
+
+create trigger complete_appointment_on_signature_trigger
+  after update of signed_at on public.visits
+  for each row execute function public.complete_appointment_on_signature();

@@ -28,8 +28,10 @@ import {
   type Schedule,
 } from '../lib/workingHours';
 import { isBookable, useTherapists, type Therapist } from '../hooks/useTherapists';
-import { APPOINTMENT_STATUS_META, APPOINTMENT_STATUS_ORDER } from '../lib/appointmentStatus';
+import { APPOINTMENT_STATUS_HINT, APPOINTMENT_STATUS_META, APPOINTMENT_STATUS_ORDER } from '../lib/appointmentStatus';
 import { ConfirmRequestCheckbox } from '../components/calendar/ConfirmRequestCheckbox';
+import { NoShowInvoiceDialog, type NoShowTarget } from '../components/calendar/NoShowInvoiceDialog';
+import { useAppNav } from '../contexts/AppNavContext';
 import { TimeGrid, type TimeGridColumn } from '../components/calendar/TimeGrid';
 import { TherapistPanel } from '../components/calendar/TherapistPanel';
 import { CalendarSearch } from '../components/calendar/CalendarSearch';
@@ -192,6 +194,9 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
   // different chip while filtered shows only that one.
   const [therapistFilter, setTherapistFilter] = useState<TherapistFilter>({ kind: 'all' });
   const [modalState, setModalState] = useState<ModalState | null>(null);
+  // Saved as "Ni se zglasil/-a" → offer the invoice for the missed visit (migration 104).
+  const [noShowTarget, setNoShowTarget] = useState<NoShowTarget | null>(null);
+  const appNav = useAppNav();
   const [pastSlotNotice, setPastSlotNotice] = useState(false);
   const pastSlotNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -595,7 +600,18 @@ export function Calendar({ onBack, onSelectPatient, onSignOut, onNavigateEmail, 
             onUpdate={updateAppointmentEverywhere}
             onCreatePatient={createPatient}
             onOpenPatientChart={openPatientChart}
+            onMarkedNoShow={setNoShowTarget}
             onClose={() => setModalState(null)}
+          />
+        )}
+        {noShowTarget && (
+          <NoShowInvoiceDialog
+            target={noShowTarget}
+            onOpenInvoice={(id) => {
+              setNoShowTarget(null);
+              appNav.openInvoice?.(id);
+            }}
+            onClose={() => setNoShowTarget(null)}
           />
         )}
       </div>
@@ -696,6 +712,8 @@ interface AppointmentModalProps {
   onUpdate: (id: string, fields: Partial<AppointmentFields>) => Promise<{ appointment: Appointment } | { error: string }>;
   onCreatePatient: (input: NewPatientInput) => Promise<{ patientId: string } | { error: string }>;
   onOpenPatientChart: (patientId: string) => void;
+  /** Called after an edit saved the status as "Ni se zglasil/-a". */
+  onMarkedNoShow?: (target: NoShowTarget) => void;
   onClose: () => void;
 }
 
@@ -719,6 +737,7 @@ function AppointmentModal({
   onUpdate,
   onCreatePatient,
   onOpenPatientChart,
+  onMarkedNoShow,
   onClose,
 }: AppointmentModalProps) {
   const [patientId, setPatientIdState] = useState(appointment?.patientId ?? '');
@@ -866,6 +885,14 @@ function AppointmentModal({
       return;
     }
     onClose();
+    if (mode === 'edit' && appointment && status === 'no_show' && appointment.status !== 'no_show') {
+      onMarkedNoShow?.({
+        appointmentId: appointment.id,
+        patientId: appointment.patientId,
+        patientName: `${appointment.patientFirstName} ${appointment.patientLastName}`.trim(),
+        startsAt,
+      });
+    }
   }
 
   return (
@@ -1134,7 +1161,10 @@ function AppointmentModal({
                 {APPOINTMENT_STATUS_META[s].label}
               </option>
             ))}
+            {/* An old appointment may still be "Poslano" until migration 102 runs. */}
+            {!APPOINTMENT_STATUS_ORDER.includes(status) && <option value={status}>{APPOINTMENT_STATUS_META[status].label}</option>}
           </select>
+          <span className="text-xs text-[var(--muted,#6f7c79)]">{APPOINTMENT_STATUS_HINT}</span>
         </label>
 
         <label className="flex flex-col gap-1 text-sm text-[var(--ink-soft,#45524f)]">

@@ -663,9 +663,9 @@ Gregor found printing onto the 97 × 209 mm NIJZ form too complicated (it
 needs a custom paper size in the printer driver); don't rebuild it without
 asking; 096 Google Calendar sync, see "Google Calendar sync"; 097 reports and
 commissions, see "Poročila"; 098 patient import, see "Patient import"; 099 future appointments import, same
-section; 100 the SMS menu (templates, on / off), see "SMS appointment reminders and consent"; 101 one email on booking, see "Email templates (E-pošta)" → "Inbox, not Promotions"). `supabase/schema.sql`
+section; 100 the SMS menu (templates, on / off), see "SMS appointment reminders and consent"; 101 one email on booking, see "Email templates (E-pošta)" → "Inbox, not Promotions"; 102 no more "Poslano" (its automatic "Opravljen" removed again by 103), see "Native scheduling calendar"; 104 the no-show invoice, 105 "Opravljen" on invoice / signature, same section). `supabase/schema.sql`
 itself is kept in sync to bake in everything through the latest migration
-(101 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
+(105 included; 041's tags and 059's signing tablets deliberately not baked in), so a brand-new project only ever needs that one file, the Vault secrets `project_url` and `edge_function_service_role_key` (see "Development and production projects") — plus one run of `scripts/sync-zzzs.mjs` to load the ZZZS catalogue (data, not schema).
 **Run migrations in the "Dental charting" project's SQL editor** — the
 Supabase dashboard also lists the booking widget's "Consent storage for
 zobozdravstvogoslar…" project, and running 021 there failed with
@@ -4409,6 +4409,32 @@ fed from one another in any way; don't conflate them.
   blurred/dimmed** — removed per Gregor's explicit request: a declined
   appointment should look like any other chip, marked only by its cross
   badge, not visually degraded.
+- **Statuses** (migrations 102–103, Gregor 2026-12-23/24): "Potrjen" /
+  "Odpovedan" are set when the patient answers the link; **"Opravljen" and
+  "Ni se zglasil/-a" are set by staff**, except: **issuing an invoice**
+  (not a credit note) or **signing the visit** marks the patient's appointment
+  of that day "Opravljen" (migration 105, tested by Gregor 2026-12-24; triggers on `invoices.status` and
+  `visits.signed_at` → `complete_appointment_for_day()`: the invoice's own
+  appointment, else the one on its service date / the visit's date; only
+  appointments that have started and are still "Naročen" / "Potrjen" — never
+  over "Ni se zglasil/-a" or "Odpovedan", so the no-show invoice doesn't touch
+  its appointment). An automatic "Opravljen" an hour after the end was built
+  (102) and removed (103) before it changed anything: a no-show may need an
+  invoice, so staff decide. Note: the thank-you
+  email, recall and Poročila count only "Opravljen" visits. **"Poslano"
+  removed** (102; constraint; the calendar circle shows the reminder went
+  out); `'sent'` stays in the TS type for old data. The status choice says
+  what is automatic (`APPOINTMENT_STATUS_HINT`).
+- **Invoice for a no-show** (migration 104, Gregor 2026-12-24; tested by
+  Gregor 2026-12-24): saving an appointment as "Ni se zglasil/-a" (Koledar or the
+  patient record) opens "Račun za neopravičen izostanek?"
+  (`NoShowInvoiceDialog.tsx`, `useNoShowInvoice.ts`): pick the Cenik item —
+  remembered per practice (`practice_settings.no_show_service_id`, owners
+  save, trigger: own practice's service) — then "Odpri osnutek računa"
+  creates a draft for the patient linked to the appointment (service date =
+  the appointment's day, the item's issuer, one line) and opens it; an
+  existing draft for that appointment is reused. "Ne, brez računa" closes.
+  Isolation 4as.
 - **Day view**: one resource column per therapist (plus a trailing
   "Nedodeljen" column for appointments with no therapist, or with none at
   all if no therapists exist yet) — a multi-chair scheduling layout, not a
@@ -7446,7 +7472,9 @@ Gregor before starting each item.
 
 ---
 
-*Last updated: 2026-12-23 (emails: plain-text part, plain appointment emails, one email on booking — migration 101).*
+*Last updated: 2026-12-24 ("Opravljen" on invoice / signature — 105; no-show invoice — 104; "Poslano" removed, "Opravljen" stays manual — 102–103).*
+
+*Previous entry: 2026-12-23 (emails: plain-text part, plain appointment emails, one email on booking — migration 101).*
 
 *Previous entry: 2026-12-23 (menu SMS — automatic SMS texts, on / off, queue, migration 100).*
 
